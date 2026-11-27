@@ -11,6 +11,7 @@
 #include "AnimBenchViewportClient.h"
 #include "SAnimBenchViewport.h"
 
+#include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
 #include "Animation/SkeletalMeshActor.h"
@@ -29,6 +30,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "Exporters/AnimSeqExportOption.h"
+#include "Factories/AnimMontageFactory.h"
 #include "Factories/AnimSequenceFactory.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -103,6 +105,28 @@ namespace AnimBenchToolkitPrivate
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * The name without an asset-type prefix such as "AB_" or "AS_" (one to four capital letters and an underscore), so exported assets
+	 * get Epic's prefixes without doubling up: AB_Punch exports to AS_Punch, which plays in AM_Punch.
+	 */
+	FString WithoutNamingPrefix(const FString& Name)
+	{
+		int32 Underscore = INDEX_NONE;
+		if (Name.FindChar(TEXT('_'), Underscore) && Underscore >= 1 && Underscore <= 4 && Underscore < Name.Len() - 1)
+		{
+			bool bAllCapitals = true;
+			for (int32 Index = 0; Index < Underscore; ++Index)
+			{
+				bAllCapitals &= FChar::IsUpper(Name[Index]);
+			}
+			if (bAllCapitals)
+			{
+				return Name.Mid(Underscore + 1);
+			}
+		}
+		return Name;
 	}
 
 	void ShowToast(const FText& Text, bool bSuccess, const FSimpleDelegate& OnHyperlink = FSimpleDelegate(), const FText& HyperlinkText = FText())
@@ -1157,8 +1181,13 @@ UObject* FAnimBenchToolkit::GetPlaybackContext() const
 // Export
 //------------------------------------------------------------------------------------------------
 
-bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutError)
+bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutError, UAnimMontage** OutMontage, FText* OutWarning)
 {
+	if (OutMontage)
+	{
+		*OutMontage = nullptr;
+	}
+	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
 	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
 	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
 	if (!Target || !Sequencer.IsValid() || !Mesh)
@@ -1179,6 +1208,9 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 	UAnimSeqExportOption* Options = NewObject<UAnimSeqExportOption>(GetTransientPackage());
 	Options->bSetRetargetSourceAsset = true; // so the animation retargets correctly when it is used on other characters
 	Options->bTransactRecording = false;
+	Options->bExportAttributeCurves = Settings.bExportCurves;
+	Options->bExportMaterialCurves = Settings.bExportCurves;
+	Options->bExportMorphTargets = Settings.bExportMorphTargets;
 
 	FAnimExportSequenceParameters Params;
 	Params.MovieSceneSequence = Sequence;
@@ -1200,8 +1232,132 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 		return false;
 	}
 
+	ApplyExportSettings(*Target);
 	Target->MarkPackageDirty();
+
+	if (Settings.bExportMontage)
+	{
+		FText Warning;
+		UAnimMontage* Montage = ExportMontage(*Target, Mesh, Warning);
+		if (OutMontage)
+		{
+			*OutMontage = Montage;
+		}
+		if (!Warning.IsEmpty())
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s"), *Warning.ToString());
+			if (OutWarning)
+			{
+				*OutWarning = Warning;
+			}
+		}
+	}
 	return true;
+}
+
+void FAnimBenchToolkit::ApplyExportSettings(UAnimSequence& Target)
+{
+	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
+
+	Target.bEnableRootMotion = Settings.bEnableRootMotion;
+	Target.RootMotionRootLock = Settings.RootMotionRootLock;
+	Target.bForceRootLock = Settings.bForceRootLock;
+	Target.bLoop = Settings.bLoop;
+
+	Target.AdditiveAnimType = Settings.AdditiveAnimType;
+	if (Settings.AdditiveAnimType != AAT_None)
+	{
+		Target.RefPoseType = Settings.BasePoseType;
+		Target.RefPoseSeq = Settings.BasePoseAnimation.LoadSynchronous();
+		Target.RefFrameIndex = Settings.BasePoseFrame;
+		const bool bNeedsAnimation = Settings.BasePoseType == ABPT_AnimScaled || Settings.BasePoseType == ABPT_AnimFrame;
+		if (bNeedsAnimation && !Target.RefPoseSeq)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: the additive base pose type needs a Base Pose Animation; set it in the Export settings."), *GetNameSafe(Sequence));
+		}
+	}
+
+	// Lets the animation rebuild what depends on these settings (root motion and additive data are compressed with the animation).
+	Target.PostEditChange();
+}
+
+UAnimMontage* FAnimBenchToolkit::ExportMontage(UAnimSequence& Animation, USkeletalMesh* Mesh, FText& OutWarning)
+{
+	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
+
+	const FString Folder = FPackageName::GetLongPackagePath(Animation.GetOutermost()->GetName());
+	// Epic's naming convention: AS_Punch plays in AM_Punch.
+	const FString Name = TEXT("AM_") + AnimBenchToolkitPrivate::WithoutNamingPrefix(Animation.GetName());
+	const FString ObjectPath = FString::Printf(TEXT("%s/%s.%s"), *Folder, *Name, *Name);
+
+	UAnimMontage* Montage = nullptr;
+	if (UObject* Existing = LoadObject<UObject>(nullptr, *ObjectPath, nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		Montage = Cast<UAnimMontage>(Existing);
+		if (!Montage)
+		{
+			OutWarning = FText::Format(LOCTEXT("MontageNameTaken", "No Montage was exported: {0} already exists and is not a Montage."), FText::FromString(ObjectPath));
+			return nullptr;
+		}
+		if (Montage->GetSkeleton() != Animation.GetSkeleton())
+		{
+			OutWarning = FText::Format(LOCTEXT("MontageOtherSkeleton", "No Montage was exported: {0} is for a different skeleton."), FText::FromString(Name));
+			return nullptr;
+		}
+	}
+	else
+	{
+		UAnimMontageFactory* Factory = NewObject<UAnimMontageFactory>();
+		Factory->SourceAnimation = &Animation;
+		Factory->PreviewSkeletalMesh = Mesh;
+		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+		Montage = Cast<UAnimMontage>(AssetTools.CreateAsset(Name, Folder, UAnimMontage::StaticClass(), Factory));
+		if (!Montage)
+		{
+			OutWarning = FText::Format(LOCTEXT("MontageCreateFailed", "Could not create the Montage {0}."), FText::FromString(Name));
+			return nullptr;
+		}
+	}
+
+	Montage->Modify();
+
+	// AnimBench owns the first slot track: its slot and the one segment that plays the exported animation.
+	if (Montage->SlotAnimTracks.IsEmpty())
+	{
+		Montage->SlotAnimTracks.AddDefaulted();
+	}
+	FSlotAnimationTrack& Track = Montage->SlotAnimTracks[0];
+	Track.SlotName = Settings.MontageSlot.IsNone() ? FAnimSlotGroup::DefaultSlotName : Settings.MontageSlot;
+	Track.AnimTrack.AnimSegments.Reset();
+	FAnimSegment Segment;
+	Segment.SetAnimReference(&Animation, /*bInitialize*/ true);
+	Track.AnimTrack.AnimSegments.Add(Segment);
+
+	const float Length = Animation.GetPlayLength();
+	Montage->SetCompositeLength(Length); // the frame rate is brought up to date by PostEditChange below
+
+	// Sections are kept, except ones that now start past the end; the first one always starts at 0.
+	Montage->CompositeSections.RemoveAll([Length](const FCompositeSection& Section) { return Section.GetTime() > Length; });
+	if (Montage->CompositeSections.IsEmpty())
+	{
+		FCompositeSection Section;
+		Section.SectionName = TEXT("Default");
+		Section.SetTime(0.0f);
+		Montage->CompositeSections.Add(Section);
+	}
+	Montage->CompositeSections[0].SetTime(0.0f);
+
+	Montage->BlendIn.SetBlendTime(Settings.BlendInTime);
+	Montage->BlendOut.SetBlendTime(Settings.BlendOutTime);
+	Montage->bEnableAutoBlendOut = Settings.bEnableAutoBlendOut;
+	if (Mesh)
+	{
+		Montage->SetPreviewMesh(Mesh);
+	}
+
+	Montage->PostEditChange();
+	Montage->MarkPackageDirty();
+	return Montage;
 }
 
 void FAnimBenchToolkit::Export()
@@ -1217,9 +1373,10 @@ void FAnimBenchToolkit::Export()
 	const FString SequencePackage = Sequence->GetOutermost()->GetName();
 	FSaveAssetDialogConfig Config;
 	Config.DialogTitleOverride = LOCTEXT("ExportDialogTitle", "Export to Animation Sequence");
-	// Next to the AnimBench Sequence, named after it. Exporting again to the same name overwrites it (the dialog warns first).
+	// Next to the AnimBench Sequence, named after it with Epic's AS_ prefix. Exporting again to the same name overwrites it (the dialog
+	// warns first).
 	Config.DefaultPath = FPackageName::GetLongPackagePath(SequencePackage);
-	Config.DefaultAssetName = FPackageName::GetShortName(SequencePackage) + TEXT("_Anim");
+	Config.DefaultAssetName = TEXT("AS_") + AnimBenchToolkitPrivate::WithoutNamingPrefix(FPackageName::GetShortName(SequencePackage));
 	Config.AssetClassNames.Add(UAnimSequence::StaticClass()->GetClassPathName());
 	Config.ExistingAssetPolicy = ESaveAssetDialogExistingAssetPolicy::AllowButWarn;
 
@@ -1250,11 +1407,13 @@ void FAnimBenchToolkit::Export()
 	}
 
 	FText Error;
-	const bool bSuccess = ExportToAnimSequence(Target, Error);
-	ReportExportResult(bSuccess, Error, Target);
+	FText Warning;
+	UAnimMontage* Montage = nullptr;
+	const bool bSuccess = ExportToAnimSequence(Target, Error, &Montage, &Warning);
+	ReportExportResult(bSuccess, Error, Target, Montage, Warning);
 }
 
-void FAnimBenchToolkit::ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset)
+void FAnimBenchToolkit::ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset, UAnimMontage* Montage, const FText& Warning)
 {
 	if (!bSuccess)
 	{
@@ -1263,19 +1422,37 @@ void FAnimBenchToolkit::ReportExportResult(bool bSuccess, const FText& Message, 
 		return;
 	}
 
-	UE_LOG(LogAnimBench, Log, TEXT("Exported %s to %s"), *GetNameSafe(Sequence), *GetPathNameSafe(Asset));
-	const TWeakObjectPtr<UAnimSequence> WeakAsset = Asset;
+	UE_LOG(LogAnimBench, Log, TEXT("Exported %s to %s%s"), *GetNameSafe(Sequence), *GetPathNameSafe(Asset),
+		Montage ? *FString::Printf(TEXT(" and %s"), *GetPathNameSafe(Montage)) : TEXT(""));
+	TArray<TWeakObjectPtr<UObject>> WeakAssets = { Asset };
+	if (Montage)
+	{
+		WeakAssets.Add(Montage);
+	}
+	const FText Done = Montage
+		? FText::Format(LOCTEXT("ExportDoneMontage", "Exported to {0} and {1}. Save them to keep the changes."), FText::FromString(Asset->GetName()), FText::FromString(Montage->GetName()))
+		: FText::Format(LOCTEXT("ExportDone", "Exported to {0}. Save it to keep the changes."), FText::FromString(Asset->GetName()));
 	AnimBenchToolkitPrivate::ShowToast(
-		FText::Format(LOCTEXT("ExportDone", "Exported to {0}. Save it to keep the changes."), FText::FromString(Asset->GetName())),
+		Done,
 		true,
-		FSimpleDelegate::CreateLambda([WeakAsset]()
+		FSimpleDelegate::CreateLambda([WeakAssets]()
 		{
-			if (UAnimSequence* Anim = WeakAsset.Get())
+			TArray<UObject*> Objects;
+			for (const TWeakObjectPtr<UObject>& Weak : WeakAssets)
 			{
-				GEditor->SyncBrowserToObjects(TArray<UObject*>{Anim});
+				if (UObject* Object = Weak.Get())
+				{
+					Objects.Add(Object);
+				}
 			}
+			GEditor->SyncBrowserToObjects(Objects);
 		}),
 		LOCTEXT("ShowInBrowser", "Show in Content Browser"));
+
+	if (!Warning.IsEmpty())
+	{
+		AnimBenchToolkitPrivate::ShowToast(Warning, false);
+	}
 }
 
 //------------------------------------------------------------------------------------------------

@@ -144,7 +144,7 @@ You can stack several animation clips on the Animation track, trim them and blen
 
 Click **Export** in the toolbar. A save dialog opens:
 
-- By default the new asset is named `<YourSequence>_Anim` and placed next to the AnimBench Sequence.
+- By default the new asset is named with Epic's `AS_` prefix after the AnimBench Sequence (`Punch` and `AB_Punch` both export to `AS_Punch`) and placed next to it.
 - To replace an animation you exported before, pick that existing asset. The dialog warns before overwriting.
 
 The export bakes everything the character does in the timeline: the animation clips underneath and the Control Rig layer on top. It uses the Preview Mesh's skeleton, and an existing asset you overwrite must use the same skeleton. The retarget source of the exported animation is set from the Preview Mesh, so it retargets correctly onto other characters.
@@ -154,6 +154,25 @@ The export bakes everything the character does in the timeline: the animation cl
 A message appears when the export is done, with a link to the new asset in the Content Browser. **Save the exported animation** (it is created or changed, not saved).
 
 Exporting is not an undo step. Undo after an export undoes your last edit, not the export.
+
+### Export settings
+
+The **Export** section of the Details panel holds what Export writes besides the motion. The settings are saved in the AnimBench Sequence, so every export gives the same result. They are applied to the exported assets each time, so change them here rather than in the exported animation.
+
+- **Root Motion:** Enable Root Motion, Root Motion Root Lock and Force Root Lock, the same settings as on any Animation Sequence.
+- **Animation:** Loop; Export Curves (animation and material curves); Export Morph Targets.
+- **Additive:** export an additive animation (Additive Type), and what it is relative to (Base Pose Type, Base Pose Animation, Base Pose Frame).
+- **Montage:** tick **Also Export a Montage** to get a Montage that plays the exported animation, with the Montage Slot (picked from the character's skeleton), Blend In Time, Blend Out Time and Enable Auto Blend Out.
+
+### The Montage
+
+The Montage is named after the exported animation with Epic's `AM_` prefix (`AS_Punch` plays in `AM_Punch`) and placed in the same folder. Export creates it the first time and **updates it in place** after that:
+
+- AnimBench sets the Montage's first slot track (its slot, and the exported animation as its only segment), its length, its blend times and its preview mesh.
+- Everything else stays as you made it: notifies on the Montage, other slot tracks, its play rate, and sections. A section that now starts after the end of a shorter animation is removed.
+- If something other than a Montage already has that name, or a Montage for another skeleton, the animation is still exported and a message explains why no Montage was made.
+
+Save the Montage together with the animation.
 
 ## 9. Undo, saving and reopening
 
@@ -183,7 +202,17 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_show_helper_controls(sequence, show)` | Shows or hides the Basic FK rig's helper controls, the same as the Show Helper Controls checkbox. Undoable. |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
-| `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence. The sequence's AnimBench tab must be open. |
+| `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |
+
+The export settings are the sequence's `export_settings` property:
+
+```python
+settings = sequence.get_editor_property("export_settings")
+settings.set_editor_property("enable_root_motion", True)
+settings.set_editor_property("export_montage", True)
+settings.set_editor_property("montage_slot", "UpperBody")
+sequence.set_editor_property("export_settings", settings)
+```
 
 When the AnimBench tab is open, changing the mesh or the rig rebuilds the character right away. When it is closed, the setting is stored and the character is built the next time the asset opens.
 

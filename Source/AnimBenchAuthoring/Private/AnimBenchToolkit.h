@@ -15,6 +15,7 @@ class ISequencer;
 class SAnimBenchViewport;
 class SBox;
 class UAnimBenchSequence;
+class UAnimMontage;
 class UAnimSequence;
 class UControlRig;
 class UMovieSceneControlRigParameterTrack;
@@ -44,9 +45,11 @@ public:
 
 	/**
 	 * Bakes the sequence (the layered Control Rig plus any animation layers under it) into an existing AnimSequence, replacing its
-	 * contents. The AnimSequence has to use the same skeleton as the preview character.
+	 * motion, then applies the asset's export settings to it and, when they ask for one, creates or updates its Montage. The
+	 * AnimSequence has to use the same skeleton as the preview character. OutMontage is the Montage when one was exported;
+	 * OutWarning explains a Montage that could not be made (the animation export still counts as done).
 	 */
-	bool ExportToAnimSequence(UAnimSequence* Target, FText& OutError);
+	bool ExportToAnimSequence(UAnimSequence* Target, FText& OutError, UAnimMontage** OutMontage = nullptr, FText* OutWarning = nullptr);
 
 	/** Asks where to save, then exports to a new (or chosen existing, which is overwritten) AnimSequence. */
 	void Export();
@@ -155,7 +158,15 @@ private:
 	 */
 	void RestorePoseIfSectionsWereRemoved();
 	void ActivateControlRigEditMode();
-	void ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset);
+	void ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset, UAnimMontage* Montage, const FText& Warning);
+	/** Root motion, loop and additive settings from ExportSettings, written onto the exported animation. */
+	void ApplyExportSettings(UAnimSequence& Target);
+	/**
+	 * Creates the Montage next to the exported animation (AS_Punch plays in AM_Punch), or updates the one that is there: AnimBench sets
+	 * its first slot track (slot name and one segment playing the animation), its length, blend times and preview mesh, and removes
+	 * sections that fall past the new end. Notifies, other slot tracks and sections inside the animation are left alone.
+	 */
+	UAnimMontage* ExportMontage(UAnimSequence& Animation, USkeletalMesh* Mesh, FText& OutWarning);
 	void FrameCharacter();
 	USkeletalMeshComponent* GetPreviewMeshComponent() const;
 	FText GetViewportMessage() const;

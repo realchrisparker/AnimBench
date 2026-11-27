@@ -3,14 +3,91 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Animation/AnimEnums.h"
+#include "Animation/AnimTypes.h"
 #include "ControlRigAssetReference.h"
 #include "MovieSceneSequence.h"
 #include "AnimBenchSequence.generated.h"
 
 class AActor;
+class UAnimSequence;
 class UControlRig;
 class USkeletalMesh;
 class USkeleton;
+
+/**
+ * What Export writes besides the motion itself. Saved on the AnimBench Sequence, so exporting again gives the same result. These
+ * settings are applied to the exported Animation Sequence (and Montage) on every export: change them here, not in the exported assets.
+ */
+USTRUCT(BlueprintType)
+struct ANIMBENCHAUTHORING_API FAnimBenchExportSettings
+{
+	GENERATED_BODY()
+
+	/** Lets the game extract root motion from the animation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Root Motion")
+	bool bEnableRootMotion = false;
+
+	/** Where the root bone is locked when root motion is extracted. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Root Motion")
+	TEnumAsByte<ERootMotionRootLock::Type> RootMotionRootLock = ERootMotionRootLock::RefPose;
+
+	/** Locks the root bone even when root motion is off. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Root Motion")
+	bool bForceRootLock = false;
+
+	/** Marks the animation as looping (asset players such as sequence players use it). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Animation")
+	bool bLoop = false;
+
+	/** Exports an additive animation instead of a full pose. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Additive Type"))
+	TEnumAsByte<EAdditiveAnimationType> AdditiveAnimType = AAT_None;
+
+	/** What an additive animation is relative to. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Type", EditCondition = "AdditiveAnimType != AAT_None"))
+	TEnumAsByte<EAdditiveBasePoseType> BasePoseType = ABPT_RefPose;
+
+	/** The animation the base pose comes from ("Selected animation" base pose types). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Animation", EditCondition = "AdditiveAnimType != AAT_None"))
+	TSoftObjectPtr<UAnimSequence> BasePoseAnimation;
+
+	/** The frame used as base pose ("frame" base pose types). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Frame", ClampMin = "0", EditCondition = "AdditiveAnimType != AAT_None"))
+	int32 BasePoseFrame = 0;
+
+	/** Bakes animation curves (attribute and material curves) into the export. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Animation")
+	bool bExportCurves = true;
+
+	/** Bakes morph target weights into the export. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Animation")
+	bool bExportMorphTargets = true;
+
+	/**
+	 * Also creates (or updates) a Montage that plays the exported animation, named after it with Epic's prefix (AS_Punch plays in AM_Punch) in the same
+	 * folder. On later exports the Montage is updated in place: AnimBench sets its slot animation, length and blend times, and leaves
+	 * everything else (notifies, other slots) as you made it.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Montage", meta = (DisplayName = "Also Export a Montage"))
+	bool bExportMontage = false;
+
+	/** The slot the Montage plays in (from the character's skeleton). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Montage", meta = (GetOptions = "GetMontageSlotOptions", EditCondition = "bExportMontage"))
+	FName MontageSlot = TEXT("DefaultSlot");
+
+	/** Seconds to blend in when the Montage starts. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Montage", meta = (DisplayName = "Blend In Time", ClampMin = "0", Units = "s", EditCondition = "bExportMontage"))
+	float BlendInTime = 0.25f;
+
+	/** Seconds to blend out when the Montage ends. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Montage", meta = (ClampMin = "0", Units = "s", EditCondition = "bExportMontage"))
+	float BlendOutTime = 0.25f;
+
+	/** Blends out on its own at the end. Off: the last pose is held until the Montage is stopped. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Montage", meta = (EditCondition = "bExportMontage"))
+	bool bEnableAutoBlendOut = true;
+};
 
 /**
  * The AnimBench authoring asset.
@@ -47,6 +124,14 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category = "Character")
 	bool bShowHelperControls = false;
+
+	/** What Export writes besides the motion: root motion, loop, additive, curves, and an optional Montage. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export", meta = (ShowOnlyInnerProperties))
+	FAnimBenchExportSettings ExportSettings;
+
+	/** The montage slots of the Preview Mesh's skeleton, for the Montage Slot picker. */
+	UFUNCTION()
+	TArray<FString> GetMontageSlotOptions() const;
 
 	/** Before ControlRig, only Control Rig Blueprints could be used. Moved to ControlRig on load. */
 	UPROPERTY()

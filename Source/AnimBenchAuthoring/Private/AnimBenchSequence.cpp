@@ -2,6 +2,8 @@
 
 #include "AnimBenchSequence.h"
 
+#include "Animation/Skeleton.h"
+#include "Engine/SkeletalMesh.h"
 #include "GameFramework/Actor.h"
 #include "MovieScene.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
@@ -50,6 +52,24 @@ void UAnimBenchSequence::PostLoad()
 		}
 		ControlRigClass_DEPRECATED.Reset();
 	}
+}
+
+TArray<FString> UAnimBenchSequence::GetMontageSlotOptions() const
+{
+	TArray<FString> Options;
+	const USkeletalMesh* Mesh = PreviewMesh.LoadSynchronous();
+	if (const USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : nullptr)
+	{
+		for (const FAnimSlotGroup& Group : Skeleton->GetSlotGroups())
+		{
+			for (const FName& Slot : Group.SlotNames)
+			{
+				Options.AddUnique(Slot.ToString());
+			}
+		}
+	}
+	Options.AddUnique(FAnimSlotGroup::DefaultSlotName.ToString());
+	return Options;
 }
 
 void UAnimBenchSequence::SetPreviewCharacter(AActor* InCharacter)
