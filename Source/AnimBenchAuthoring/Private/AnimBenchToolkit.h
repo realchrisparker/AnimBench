@@ -66,6 +66,9 @@ public:
 	 */
 	bool ChangeControlRig(const FControlRigAssetSoftReference& NewRig, bool bInteractive, bool bUseEvenIfItDoesNotFit = false);
 
+	/** Shows or hides the basic FK rig's helper-bone controls (see UAnimBenchSettings::HelperBonePatterns), as one undoable step. */
+	void SetShowHelperControls(bool bShow);
+
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 	virtual void PostUndo(bool bSuccess) override;
@@ -124,6 +127,19 @@ private:
 	FControlRigAssetSoftReference GetCurrentRig() const;
 	/** A rig track that was saved before layering existed, or for another skeleton, is rebuilt (if it has no keys) or reported (if it does). */
 	void EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrack* Track);
+	/**
+	 * Basic FK rig only: masks the helper-bone controls out of the track's sections (hidden in the viewport, greyed out in the timeline,
+	 * not evaluated) or back in, following Sequence->bShowHelperControls. A matching bone is only treated as a helper when every bone
+	 * below it matches too, because masking a bone also greys out its children. Touches the sections only when something changes.
+	 * Returns true when it changed something.
+	 */
+	bool ApplyHelperControlMask(UMovieSceneControlRigParameterTrack* Track);
+	/**
+	 * Basic FK rig only: a control masked out of the section is also made inactive on the rig, so its bone follows the animation
+	 * underneath instead of holding the control's last value (what Epic's own "pick bones to animate" dialog does too). The active flags
+	 * live on the rig instance, so this runs whenever the mask may have changed: after masking, on open, after undo and redo.
+	 */
+	void SyncFKControlsActiveWithMask(UMovieSceneControlRigParameterTrack* Track);
 	/** Animation clips on the character that cannot play on Skeleton. */
 	TArray<UMovieSceneSection*> FindAnimationClipsNotFor(const USkeleton* Skeleton) const;
 	void RemoveAnimationClips(const TArray<UMovieSceneSection*>& Clips);

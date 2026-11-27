@@ -14,6 +14,7 @@
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Misc/PackageName.h"
 #include "PropertyCustomizationHelpers.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -32,8 +33,10 @@ void FAnimBenchSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 
 	const TSharedRef<IPropertyHandle> MeshHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, PreviewMesh));
 	const TSharedRef<IPropertyHandle> RigHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, ControlRig));
+	const TSharedRef<IPropertyHandle> HelpersHandle = DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, bShowHelperControls));
 	DetailBuilder.HideProperty(MeshHandle);
 	DetailBuilder.HideProperty(RigHandle);
+	DetailBuilder.HideProperty(HelpersHandle);
 
 	IDetailCategoryBuilder& Category = DetailBuilder.EditCategory("Character");
 
@@ -85,6 +88,33 @@ void FAnimBenchSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 					return WeakSequence.IsValid() ? AnimBenchRigs::GetRigDisplayName(WeakSequence->ControlRig) : FText::GetEmpty();
 				})
 			]
+		];
+
+	// Only the basic FK rig (an empty Control Rig) has helper controls to hide.
+	Category.AddCustomRow(HelpersHandle->GetPropertyDisplayName())
+		.Visibility(TAttribute<EVisibility>::CreateLambda([WeakSequence]()
+		{
+			return WeakSequence.IsValid() && !WeakSequence->ControlRig.IsValid() ? EVisibility::Visible : EVisibility::Collapsed;
+		}))
+		.NameContent()
+		[
+			HelpersHandle->CreatePropertyNameWidget()
+		]
+		.ValueContent()
+		[
+			SNew(SCheckBox)
+			.ToolTipText(HelpersHandle->GetToolTipText())
+			.IsChecked_Lambda([WeakSequence]()
+			{
+				return WeakSequence.IsValid() && WeakSequence->bShowHelperControls ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([WeakToolkit](ECheckBoxState State)
+			{
+				if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+				{
+					Pinned->SetShowHelperControls(State == ECheckBoxState::Checked);
+				}
+			})
 		];
 }
 

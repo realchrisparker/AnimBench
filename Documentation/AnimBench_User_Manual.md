@@ -95,6 +95,16 @@ Two kinds of rig cannot be used, and AnimBench falls back to the Basic FK rig wi
 
 Changing the rig replaces the Control Rig track, so its keys are removed. AnimBench asks first, and the change can be undone.
 
+### Helper controls (Basic FK rig)
+
+Many skeletons have bones that are not meant to be posed by hand: IK targets, twist bones, weapon and attach points. On the Basic FK rig their controls clutter the viewport and the timeline, so AnimBench hides them. A hidden control is also switched off: its bone follows the animation underneath, and it cannot be keyed.
+
+- To show them, tick **Show Helper Controls** in the Details panel (it appears while the Basic FK rig is used). Untick it to hide them again. Either way it is one undoable step, and keys you made on helper controls come back when they are shown.
+- Which bones count as helpers is set in **Project Settings > Plugins > AnimBench > Helper Bone Patterns** (see [section 10](#10-project-settings)). A bone is only treated as a helper when every bone below it is one too, so a helper bone with posable children (for example a face attach bone) stays visible.
+- Characters with many extra bones may need extra patterns. For example, Paragon's TwinBlast also needs `ult_*` and `grenade*`. Even then, a line from a visible bone to its first hidden child is still drawn by Unreal's FK display.
+
+Rigs made for a character are not affected; they have their own designed controls.
+
 ## 6. Posing and keying
 
 **Selecting controls**
@@ -154,12 +164,13 @@ Exporting is not an undo step. Undo after an export undoes your last edit, not t
 
 ## 10. Project settings
 
-**Project Settings > Plugins > AnimBench** sets what new AnimBench Sequences start with:
+**Project Settings > Plugins > AnimBench** has these settings:
 
 - **Default Preview Mesh:** the mesh every new asset gets.
 - **Default Control Rig:** the rig every new asset gets. Leave it empty to start with the Basic FK rig.
+- **Helper Bone Patterns:** bones whose Basic FK rig controls are hidden (see [Helper controls](#helper-controls-basic-fk-rig)). `*` matches anything, and case does not matter. The defaults are `ik_*`, `*twist*`, `*weapon*`, `*attach*`, `*socket*`, `*_end`, `VB *`, `interaction` and `center_of_mass`. A changed list applies to an asset the next time it is opened.
 
-Both are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
+The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
 
 ## 11. Python scripting
 
@@ -169,6 +180,7 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | --- | --- |
 | `set_preview_mesh(sequence, mesh)` | Sets the Preview Mesh, the same as the Details panel, without asking questions. Undoable. |
 | `set_control_rig(sequence, rig, use_even_if_it_does_not_fit=False)` | Sets the Control Rig: a Control Rig Blueprint, its class, or a Control Rig asset. `None` means the Basic FK rig. A rig that does not fit is replaced by the FK rig unless `use_even_if_it_does_not_fit` is `True`. |
+| `set_show_helper_controls(sequence, show)` | Shows or hides the Basic FK rig's helper controls, the same as the Show Helper Controls checkbox. Undoable. |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
 | `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence. The sequence's AnimBench tab must be open. |

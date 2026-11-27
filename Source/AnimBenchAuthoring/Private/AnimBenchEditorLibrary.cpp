@@ -96,6 +96,26 @@ bool UAnimBenchEditorLibrary::SetControlRig(UAnimBenchSequence* Sequence, UObjec
 	return true;
 }
 
+bool UAnimBenchEditorLibrary::SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow)
+{
+	if (!Sequence)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SetShowHelperControls needs a valid AnimBench Sequence."));
+		return false;
+	}
+
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		Toolkit->SetShowHelperControls(bShow);
+		return true;
+	}
+
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetShowHelpers", "Show Helper Controls"));
+	Sequence->Modify();
+	Sequence->bShowHelperControls = bShow;
+	return true;
+}
+
 UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)
 {
 	return Sequence ? Sequence->ControlRig.LoadSynchronous(/*bForceLoad*/ true) : nullptr;

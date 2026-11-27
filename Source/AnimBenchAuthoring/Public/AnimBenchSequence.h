@@ -41,6 +41,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Character")
 	FControlRigAssetSoftReference ControlRig;
 
+	/**
+	 * Basic FK rig only: show the controls of helper bones (IK targets, twist, weapon and similar; see Project Settings > AnimBench).
+	 * When off they are hidden and switched off, so those bones follow the animation underneath.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Character")
+	bool bShowHelperControls = false;
+
 	/** Before ControlRig, only Control Rig Blueprints could be used. Moved to ControlRig on load. */
 	UPROPERTY()
 	TSoftClassPtr<UControlRig> ControlRigClass_DEPRECATED;

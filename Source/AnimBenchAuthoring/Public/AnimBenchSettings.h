@@ -29,4 +29,16 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "New Assets")
 	FControlRigAssetSoftReference DefaultControlRig;
+
+	/**
+	 * Bones whose controls the basic FK rig hides, unless an asset's "Show Helper Controls" is on: IK targets, twist bones, weapon and
+	 * attach bones and similar helpers that clutter the viewport and are rarely posed by hand. Wildcards, not case sensitive: * matches
+	 * anything. A hidden control is also switched off, so that bone follows the animation underneath. Applies to FK rig tracks built from
+	 * now on and to assets whose Show Helper Controls is changed.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Basic FK Rig")
+	TArray<FString> HelperBonePatterns;
+
+	/** True when the bone's name matches one of HelperBonePatterns. */
+	bool IsHelperBone(const FName& BoneName) const;
 };

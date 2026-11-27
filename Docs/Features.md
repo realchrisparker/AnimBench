@@ -30,6 +30,7 @@ Status words: **done**, **partial** (works, not finished), **not started**.
 | No-mesh message | The viewport says to pick a Preview Mesh (or that it could not be loaded). |
 | Marquee (box) select | Left drag in empty space selects controls, Shift adds. Done without Persona (see rank 3). |
 | Export range is the playback range | Sequencer no longer resizes it to the keys. |
+| Helper controls hidden on the basic FK rig (issue #33, option 1) | Controls of bones matching Project Settings > AnimBench > Helper Bone Patterns are masked out of the section (not drawn, not keyable) and made inactive on the FK rig (the bone follows the animation underneath); a matching bone with posable children stays. "Show Helper Controls" checkbox (undoable) and `set_show_helper_controls`. Manny: 25 hidden, TwinBlast: 33 (93 with `ult_*` and `grenade*`). Limit: Epic's FK display still draws a line from a visible bone to its first hidden child. Option 2 (hide unskinned bones) is still open in #33. |
 | Plugin metadata | License file and headers, placeholder icon, 5.8 engine version. |
 
 ## Ranked work

@@ -7,6 +7,7 @@
 #include "AnimBenchRigList.h"
 #include "AnimBenchSequence.h"
 #include "AnimBenchSequenceDetails.h"
+#include "AnimBenchSettings.h"
 #include "AnimBenchViewportClient.h"
 #include "SAnimBenchViewport.h"
 
@@ -371,6 +372,11 @@ void FAnimBenchToolkit::SetupCharacter()
 	else
 	{
 		EnsureRigTrackIsValid(Cast<UMovieSceneControlRigParameterTrack>(RigTracks[0]));
+		// Picks up helper patterns changed in Project Settings, and a Show Helper Controls set from Python while the tab was closed.
+		for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+		{
+			ApplyHelperControlMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
+		}
 	}
 
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
@@ -565,6 +571,7 @@ FAnimBenchToolkit::ERigBuildResult FAnimBenchToolkit::BuildRigTrack(const FContr
 	Track->SetTrackName(FName(*RigName));
 	Track->SetDisplayName(FText::FromString(RigName + TEXT(" (Layered)")));
 	Track->SetColorTint(UMovieSceneControlRigParameterTrack::LayeredRigTrackColor);
+	ApplyHelperControlMask(Track);
 
 	Sequence->Modify();
 	Sequence->RigSkeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
@@ -679,6 +686,121 @@ void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrac
 		: LOCTEXT("RigNotLayered", "This asset's Control Rig track is not a layer, so an animation cannot be added under it. Delete the Control Rig track and reopen the asset to get a layered one (its keys are lost).");
 	UE_LOG(LogAnimBench, Warning, TEXT("%s: %s"), *GetNameSafe(Sequence), *Message.ToString());
 	ShowToast(Message, false);
+}
+
+bool FAnimBenchToolkit::ApplyHelperControlMask(UMovieSceneControlRigParameterTrack* Track)
+{
+	UFKControlRig* FKRig = Track ? Cast<UFKControlRig>(Track->GetControlRig()) : nullptr;
+	URigHierarchy* Hierarchy = FKRig ? FKRig->GetHierarchy() : nullptr;
+	if (!Hierarchy)
+	{
+		return false; // rigs made for a character have their own, designed controls
+	}
+
+	const UAnimBenchSettings* Settings = GetDefault<UAnimBenchSettings>();
+	TArray<FName> HelperControls;
+	for (const FRigBoneElement* Bone : Hierarchy->GetBones())
+	{
+		if (!Settings->IsHelperBone(Bone->GetFName()))
+		{
+			continue;
+		}
+		bool bOnlyHelpersBelow = true;
+		for (const FRigElementKey& Child : Hierarchy->GetChildren(Bone->GetKey(), /*bRecursive*/ true))
+		{
+			if (Child.Type == ERigElementType::Bone && !Settings->IsHelperBone(Child.Name))
+			{
+				bOnlyHelpersBelow = false;
+				break;
+			}
+		}
+		if (bOnlyHelpersBelow)
+		{
+			HelperControls.Add(UFKControlRig::GetControlName(Bone->GetFName(), ERigElementType::Bone));
+		}
+	}
+
+	// Controls that are not helpers are left as they are, so masks set in Sequencer by hand are kept.
+	const bool bShow = Sequence->bShowHelperControls;
+	bool bChanged = false;
+	for (UMovieSceneSection* BaseSection : Track->GetAllSections())
+	{
+		UMovieSceneControlRigParameterSection* Section = Cast<UMovieSceneControlRigParameterSection>(BaseSection);
+		if (!Section)
+		{
+			continue;
+		}
+		const bool bNeedsChange = HelperControls.ContainsByPredicate([Section, bShow](const FName& Control) { return Section->GetControlNameMask(Control) != bShow; });
+		if (!bNeedsChange)
+		{
+			continue;
+		}
+		Section->Modify();
+		for (const FName& Control : HelperControls)
+		{
+			Section->SetControlNameMask(Control, bShow, /*bReconstructChannel*/ false);
+		}
+		Section->ReconstructChannelProxy();
+		bChanged = true;
+	}
+
+	if (bChanged)
+	{
+		UE_LOG(LogAnimBench, Log, TEXT("%s: %d helper controls of the basic FK rig %s (Project Settings > AnimBench > Helper Bone Patterns)."),
+			*GetNameSafe(Sequence), HelperControls.Num(), bShow ? TEXT("shown") : TEXT("hidden"));
+	}
+	if (bChanged && !bShow)
+	{
+		for (const FName& Control : HelperControls)
+		{
+			if (FKRig->IsControlSelected(Control))
+			{
+				FKRig->SelectControl(Control, false); // a hidden control cannot stay selected
+			}
+		}
+	}
+	SyncFKControlsActiveWithMask(Track);
+	return bChanged;
+}
+
+void FAnimBenchToolkit::SyncFKControlsActiveWithMask(UMovieSceneControlRigParameterTrack* Track)
+{
+	UFKControlRig* FKRig = Track ? Cast<UFKControlRig>(Track->GetControlRig()) : nullptr;
+	URigHierarchy* Hierarchy = FKRig ? FKRig->GetHierarchy() : nullptr;
+	const UMovieSceneControlRigParameterSection* Section = Track ? Cast<UMovieSceneControlRigParameterSection>(Track->GetSectionToKey()) : nullptr;
+	if (!Hierarchy || !Section)
+	{
+		return;
+	}
+
+	TArray<FFKBoneCheckInfo> Checks;
+	for (const FRigControlElement* Control : Hierarchy->GetControls())
+	{
+		FFKBoneCheckInfo& Check = Checks.AddDefaulted_GetRef();
+		Check.BoneName = Control->GetFName();
+		Check.BoneID = Hierarchy->GetIndex(Control->GetKey());
+		Check.bActive = Section->GetControlNameMask(Control->GetFName());
+	}
+	FKRig->SetControlActive(Checks);
+}
+
+void FAnimBenchToolkit::SetShowHelperControls(bool bShow)
+{
+	if (!Sequence || Sequence->bShowHelperControls == bShow)
+	{
+		return;
+	}
+	const FScopedTransaction Transaction(bShow ? LOCTEXT("ShowHelpers", "Show Helper Controls") : LOCTEXT("HideHelpers", "Hide Helper Controls"));
+	Sequence->Modify();
+	Sequence->bShowHelperControls = bShow;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	{
+		ApplyHelperControlMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
+	}
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	}
 }
 
 TArray<UMovieSceneSection*> FAnimBenchToolkit::FindAnimationClipsNotFor(const USkeleton* Skeleton) const
@@ -966,6 +1088,12 @@ void FAnimBenchToolkit::SyncCharacterWithAsset()
 			ControlRig->GetDataSourceRegistry()->RegisterDataSource(UControlRig::OwnerComponent, MeshComponent);
 			ControlRig->Initialize();
 		}
+	}
+
+	// Undo can change a section's control mask (Show Helper Controls); the FK rig's active flags are not part of the asset.
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	{
+		SyncFKControlsActiveWithMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
 	}
 
 	Sequence->SetPreviewCharacter(PreviewCharacter.Get());

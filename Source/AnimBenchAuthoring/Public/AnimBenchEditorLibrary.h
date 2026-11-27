@@ -42,6 +42,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character", meta = (AdvancedDisplay = "bUseEvenIfItDoesNotFit"))
 	static bool SetControlRig(UAnimBenchSequence* Sequence, UObject* Rig, bool bUseEvenIfItDoesNotFit = false);
 
+	/**
+	 * Basic FK rig only: shows or hides the controls of helper bones (Project Settings > AnimBench > Helper Bone Patterns), the same as
+	 * the Show Helper Controls checkbox; it can be undone. Hidden controls are switched off, so those bones follow the animation
+	 * underneath. When the tab is closed this only sets the property; it takes effect when the asset is opened.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
+	static bool SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow);
+
 	/** The Control Rig the sequence uses (a class or a Control Rig asset), or None for the basic FK rig. Loads it if needed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static UObject* GetControlRig(UAnimBenchSequence* Sequence);
