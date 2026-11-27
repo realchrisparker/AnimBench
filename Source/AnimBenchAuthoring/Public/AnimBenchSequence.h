@@ -1,4 +1,4 @@
-// AnimBench - Copyright (c) 2026 Job Studios. License: to be decided before the first release.
+// AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
 
 #pragma once
 
@@ -9,6 +9,7 @@
 class AActor;
 class UControlRig;
 class USkeletalMesh;
+class USkeleton;
 
 /**
  * The AnimBench authoring asset.
@@ -35,6 +36,13 @@ public:
 	/** Control Rig used to pose the character. When empty, a basic FK rig is used. */
 	UPROPERTY(EditAnywhere, Category = "Character")
 	TSoftClassPtr<UControlRig> ControlRigClass;
+
+	/**
+	 * The skeleton the Control Rig track was built for. Lets the editor notice that the preview mesh now uses a different skeleton
+	 * (the rig and its keys no longer fit). Empty on assets that were made before this was recorded.
+	 */
+	UPROPERTY()
+	TSoftObjectPtr<USkeleton> RigSkeleton;
 
 	/** Binding of the character in the movie scene. Invalid until the character has been set up in the editor. */
 	UPROPERTY()

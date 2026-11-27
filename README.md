@@ -47,4 +47,6 @@ The Control Rig is always a **layer** (additive), so an existing animation can s
 - [x] Plugin and module scaffold
 - [x] Phase 0 spike: asset, factory and editor tab; pose with gizmos, key, scrub, save and reopen
 - [x] Layered Control Rig and export to AnimSequence (Phase 1, partly checked: see Docs/Phase1_Notes.md)
-- [ ] License, header, icon (`Resources/Icon128.png`), docs
+- [x] License (proprietary, all rights reserved: see `LICENSE`), file headers, placeholder icon (`Resources/Icon128.png`)
+- [ ] Final icon, user manual and Fab listing
+- [ ] Remaining work, ranked: see [Docs/Features.md](Docs/Features.md)

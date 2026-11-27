@@ -1,0 +1,96 @@
+# AnimBench: features and remaining work
+
+Ranked in order of importance. Rank 1 is the most important. Sizes are rough guesses for planning, not promises: **S** under a day, **M** 1 to 3 days, **L** about a week, **XL** several weeks.
+
+Status words: **done**, **partial** (works, not finished), **not started**.
+
+## Ground rules (from the owner)
+
+- **Works on any skeleton and any mesh.** Buyers bring their own characters, and the owner has two enemy skeletons and more coming. If it only works on the UE5 Mannequin it is unusable. This is a must for version 1.
+- **The Control Rig is always a layer**, so an existing animation can sit under it.
+- **Engine: 5.8 only.** 5.9 after it is released.
+- **License:** proprietary, all rights reserved (see `LICENSE`). Code is not public.
+
+## What is done
+
+| Feature | Notes |
+| --- | --- |
+| AnimBench Sequence asset, factory, Content Browser entry | Shown under Add > Animation. Owner checked. |
+| Editor tab: viewport top left, Details right, timeline across the bottom | No level involved. |
+| Character spawned in the tab's own preview world | A possessable binding, resolved to a preview actor. |
+| Pose with gizmos, key, scrub, save, close, reopen | Control Rig edit mode hosted in our own tab. |
+| Layered (additive) Control Rig track | Falls back to the basic FK rig when the chosen rig has no Backwards Solve. |
+| Animation track under the rig (existing animation as the base layer) | Added with Sequencer's Add menu. Owner tested, including save and reopen. |
+| Export to Animation Sequence | One Export button; pick an existing asset to overwrite it. Retarget source is set. |
+| Python entry points | `unreal.AnimBenchEditorLibrary`: `export_to_anim_sequence(sequence, target)`, `set_preview_mesh(sequence, mesh)`, `set_control_rig_class(sequence, rig_class)`. |
+| The rig follows the mesh | Rig fit check, FK fallback, rebuild on a skeleton change, asking before dropping keys. |
+| Export range is the playback range | Sequencer no longer resizes it to the keys. |
+| Plugin metadata | License file and headers, placeholder icon, 5.8 engine version. |
+
+## Ranked work
+
+### Must have for version 1
+
+| Rank | Feature | Why | Status | Size | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 1 | **Any skeleton and mesh** | Without it the plugin is unusable for anyone, including the owner. | partial | M | **The rig now follows the mesh** (fixed and checked, see `Phase1_Notes.md`): the Control Rig track is built to fit the mesh, a rig that does not fit is replaced by the basic FK rig with a message, and changing to a mesh on a different skeleton rebuilds the track. Works on the UE4 Mannequin, Quinn, TwinBlast and tiny non-humanoid skeletons. Still to do: test the owner's two enemy skeletons (they are in the game project, not this one); a picker that lists Control Rigs that fit the mesh; a clear message when no mesh is set; undo for a character change; Animation tracks made for the old skeleton stay on the timeline after a skeleton change; speed with big skeletons (TwinBlast has 204 bones, the FK rig on the Mannequin 927 channels); a way to keep a custom rig for a mesh that the fit check rejects. |
+| 2 | **Export range follows the keys, not the user** | An export could come out the wrong length, silently. | **done** | S | Sequencer's "Keep Playback Range in Section Bounds" was on, so the playback range snapped to the keys (keys on frames 0 to 30 turned 60 frames into 30; a stray key far out made an 800 second export). Now off in our Sequencer: the range stays what the user sets. Checked: range stays 0 to 60 and exports stay 60 frames after keys at 0 to 30 and at frame 24000. Still to do under rank 10: make the range easy to see and set. |
+| 3 | **Marquee (box) select** | A standard animator action; selecting controls one at a time is slow. | not started | M to L | Turned off because Control Rig's box select assumes Persona's viewport client and crashes on ours. Proper fix: build our viewport on Persona's `FAnimationViewportClient` (needs an `IPersonaPreviewScene`), then turn it back on. |
+| 4 | **Undo, redo, dirty state, save robustness** | Animators undo constantly; lost work loses trust. | not started | M | Not checked at all yet: undo and redo of keys, rig and mesh changes, export; the asset marking itself dirty; save and reopen after changing the mesh. |
+| 5 | **Clean install and packaging check** | Fab buyers start from an empty project. | not started | M | Test in a brand new project: plugin enabled, no `DefaultAnimBench.ini`, no default mesh (first-run flow). Cook and package a project with the plugin enabled. Zero build warnings. Declare plugin dependencies. |
+| 6 | **Documentation, examples, listing, final icon** | Required to ship on Fab; users need to learn it. | partial | M | README and notes exist. Needs a user manual, Python examples, Fab listing text and screenshots, a final icon (a placeholder exists), and a lawyer's look at `LICENSE`. |
+
+### Daily animator workflow (version 1 candidates)
+
+| Rank | Feature | Why | Status | Size | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 7 | **Add existing animation as a base layer, in one click** | The owner's main reason for layering. Today it takes the Add menu. | not started | S | Toolbar button with an asset picker; places the clip at frame 0 and sets the playback range to it. |
+| 8 | **Key pose button** | Quick blocking: key every control (or the selected ones) at this frame. | not started | S | |
+| 9 | **Export settings** | Root motion, root lock, additive type, loop, curves, notifies in the export. | not started | M | The engine's export options exist; surface the useful ones. Later reuse `ApplySequenceSettings` from the scripting tools. |
+| 10 | **Playback range and loop controls** | Defines the export length (see rank 2); needed for looping preview. | partial | S | Sequencer already has range markers; make them obvious and add a loop toggle. |
+| 11 | **Import an existing Animation Sequence for editing** | Edit shipped clips instead of starting over. | not started | L | Bake the clip into rig keys. The engine has a bake-to-Control-Rig path. Watch the retarget-offset gotcha: measure the offset first and check bone lengths at several frames afterwards. |
+| 12 | **Pose copy, paste, mirror** | Symmetric poses are most of character animation. | not started | M | |
+| 13 | **Onion skin and trajectories** | Spacing and arcs are hard to judge without them. | not started | L | |
+| 14 | **Tween and blend tools** | Fast in-betweens between neighbouring keys or poses. | not started | M to L | |
+| 15 | **Pose library** | Reuse poses (stances, hit poses) across animations. | not started | M | |
+| 16 | **Notifies and sync markers in the tab** | Footsteps, hit windows and foot sync are part of animating. | not started | M to L | |
+| 17 | **Preview settings** | Camera, lighting, floor, background, reference pose. | not started | S to M | |
+| 18 | **Epic's Anim Layers panel** | The layer list with Add Layer. | not started | XL | Not needed for the layering we have. The panel only works with Level Sequence assets, so supporting it means rebuilding the asset on `ULevelSequence` and making the tab look like the Level Sequence editor. Only do this if the owner wants that panel. |
+
+### Scripting tools (from the original plan; the owner will decide what goes in version 1)
+
+These are the Blueprint and Python tools from the Apex Meridian code, described in `AnimationEditorTools_Plugin_Handoff.md`. They are ranked below the authoring work. Nothing here exists in AnimBench yet. A second Editor module, `AnimBenchScripting`, is reserved for them.
+
+| Rank | Feature | Why | Status | Size | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 19 | **Clean up and rename the existing code** | Prerequisite for everything below. | not started | M | Remove `Apex` names and game-specific comments, one log category, Python names change with class names, license header on every file. Copy the code, do not move it. |
+| 20 | **Animation sequence tools** | Bulk settings, foot sync markers, move speed, notifies at markers, rebuild missing notify states, curve windows. | not started | M to L | |
+| 21 | **Reports and lint** | `DescribeAnimAsset` and `LintAnimFolder` find wrong skeletons, mixed additive blend spaces and similar mistakes. | not started | M | Could also run as part of export (a later phase of the original plan). |
+| 22 | **Blend space tools** | Create and edit blend spaces from script. | not started | M | |
+| 23 | **Skeleton tools** | Slots, virtual bones, copy blend profiles. | not started | S to M | |
+| 24 | **Anim Blueprint graph, state machine and anim layer tools** | Editor Python cannot create graph nodes; these fill the gap. | not started | L | |
+| 25 | **Property text and simple asset creation** | Read or write any property as text; create assets without factories (factories from Python can crash the editor). | not started | S | |
+| 26 | **Chooser compile** | Recompile chooser tables after edits. | not started | S | Needs the `Chooser` plugin declared as a dependency, or its own optional module. |
+| 27 | **Physics asset pair collision** | Turn collision between body pairs on or off (the engine has no script call). | not started | S | |
+| 28 | **Cascadeur-style checks** | Start and end pose match, speed match between clips, attack phase markers, import presets, lint for upper-body clips. | not started | M each | Proposals from the original plan; the owner decides which matter. |
+| 29 | **Physics asset builder** | Fits capsules from skin weights, sets joint limits, tests ragdolls. The method is documented in the original plan. | not started | XL | |
+
+### Engineering and later
+
+| Rank | Feature | Why | Status | Size | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 30 | **Adapter around engine internals** | Adding the Control Rig track and activating its edit mode copy private engine code; engine upgrades can break them. | not started | M | Do before 5.9 support. |
+| 31 | **Automated tests** | The checks run so far are throwaway scripts. | not started | M | Turn them into a repeatable Python test set. |
+| 32 | **5.9 support** | After 5.9 releases. | not started | M | |
+| 33 | **AI-assisted features** | Later phase, not version 1. | not started | XL | Read the 5.9 notes first. Design so every operation is just "read and write Control Rig keys". |
+
+## Evidence behind the plan
+
+- **The 7 degree leg difference is the Mannequin rig, not AnimBench.** With no keys, a layered `CR_Mannequin_Body` moves `calf_l`, `calf_r`, `foot_l` and `foot_r` slightly away from the source animation. The identical numbers come out of Epic's own Level Sequence with a layered `CR_Mannequin_Body`, and our pipeline with the plain FK rig has no leg difference. (The owner's guess that it is the Mannequin rig was right.) The `weapon_r` prop bone also differs, with or without a rig, so it comes from the Mannequin mesh, not from us.
+- **Any skeleton:** the rig now follows the mesh and the FK fallback works on the UE4 Mannequin (68 bones), Quinn, TwinBlast (204 bones) and two non-humanoid placeholder skeletons. See the "Any skeleton" section in `Phase1_Notes.md`.
+- **Export length:** was following the keys because of a Sequencer default; fixed, see rank 2.
+
+## Decisions waiting for the owner
+
+1. Which of the scripting tools (ranks 19 to 29) belong in version 1?
+2. Rank 18: is Epic's Anim Layers panel wanted, or is "a layered rig over an animation track" enough? (Recommended: enough.)

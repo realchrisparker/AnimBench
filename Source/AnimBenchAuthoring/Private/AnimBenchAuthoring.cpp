@@ -1,4 +1,4 @@
-// AnimBench - Copyright (c) 2026 Job Studios. License: to be decided before the first release.
+// AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
 
 #include "AnimBenchLog.h"
 #include "Modules/ModuleManager.h"
