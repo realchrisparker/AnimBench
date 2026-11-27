@@ -1,0 +1,64 @@
+// AnimBench - Copyright (c) 2026 Job Studios. License: to be decided before the first release.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "MovieSceneSequence.h"
+#include "AnimBenchSequence.generated.h"
+
+class AActor;
+class UControlRig;
+class USkeletalMesh;
+
+/**
+ * The AnimBench authoring asset.
+ *
+ * A movie scene sequence that is not tied to any level. It owns its UMovieScene, so keys, layers and Control Rig channels are
+ * saved by the engine's own serialization. The preview character is built from PreviewMesh and ControlRigClass and lives in the
+ * editor's own preview world, never in a level.
+ */
+UCLASS(BlueprintType, HideCategories = (Object), meta = (DisplayName = "AnimBench Sequence"))
+class ANIMBENCHAUTHORING_API UAnimBenchSequence : public UMovieSceneSequence
+{
+	GENERATED_BODY()
+
+public:
+	UAnimBenchSequence(const FObjectInitializer& ObjectInitializer);
+
+	/** Creates the movie scene and gives it animation-friendly defaults. Called by the factory on a new asset. */
+	void Initialize();
+
+	/** Skeletal mesh the character is previewed with. */
+	UPROPERTY(EditAnywhere, Category = "Character")
+	TSoftObjectPtr<USkeletalMesh> PreviewMesh;
+
+	/** Control Rig used to pose the character. When empty, a basic FK rig is used. */
+	UPROPERTY(EditAnywhere, Category = "Character")
+	TSoftClassPtr<UControlRig> ControlRigClass;
+
+	/** Binding of the character in the movie scene. Invalid until the character has been set up in the editor. */
+	UPROPERTY()
+	FGuid CharacterBindingId;
+
+	/** Tells the sequence which live object in the preview world the character binding resolves to. Not saved. */
+	void SetPreviewCharacter(AActor* InCharacter);
+	AActor* GetPreviewCharacter() const { return PreviewCharacter.Get(); }
+
+	//~ UMovieSceneSequence interface
+	virtual void BindPossessableObject(const FGuid& ObjectId, UObject& PossessedObject, UObject* Context) override;
+	virtual bool CanPossessObject(UObject& Object, UObject* InPlaybackContext) const override;
+	virtual void LocateBoundObjects(const FGuid& ObjectId, UObject* Context, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const override;
+	virtual UMovieScene* GetMovieScene() const override;
+	virtual UObject* GetParentObject(UObject* Object) const override;
+	virtual void UnbindPossessableObjects(const FGuid& ObjectId) override;
+	virtual void UnbindObjects(const FGuid& ObjectId, const TArray<UObject*>& InObjects, UObject* Context) override;
+	virtual void UnbindInvalidObjects(const FGuid& ObjectId, UObject* Context) override;
+	virtual ETrackSupport IsTrackSupportedImpl(TSubclassOf<UMovieSceneTrack> InTrackClass) const override;
+
+private:
+	UPROPERTY()
+	TObjectPtr<UMovieScene> MovieScene;
+
+	/** The live preview actor. Transient: it is rebuilt every time the asset is opened. */
+	TWeakObjectPtr<AActor> PreviewCharacter;
+};

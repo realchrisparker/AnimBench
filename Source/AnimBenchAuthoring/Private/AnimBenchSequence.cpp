@@ -1,0 +1,110 @@
+// AnimBench - Copyright (c) 2026 Job Studios. License: to be decided before the first release.
+
+#include "AnimBenchSequence.h"
+
+#include "GameFramework/Actor.h"
+#include "MovieScene.h"
+#include "Sequencer/MovieSceneControlRigParameterTrack.h"
+#include "Tracks/MovieScene3DTransformTrack.h"
+#include "Tracks/MovieSceneSkeletalAnimationTrack.h"
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(AnimBenchSequence)
+
+UAnimBenchSequence::UAnimBenchSequence(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+}
+
+void UAnimBenchSequence::Initialize()
+{
+	if (MovieScene)
+	{
+		return;
+	}
+
+	MovieScene = NewObject<UMovieScene>(this, NAME_None, RF_Transactional);
+
+	// Animation is authored in whole frames: 30 fps display, frame locked, two seconds to start with.
+	const FFrameRate DisplayRate(30, 1);
+	const FFrameRate TickResolution(24000, 1);
+	MovieScene->SetDisplayRate(DisplayRate);
+	MovieScene->SetTickResolutionDirectly(TickResolution);
+	MovieScene->SetEvaluationType(EMovieSceneEvaluationType::FrameLocked);
+
+	const int32 DefaultLengthInFrames = 60;
+	const FFrameNumber EndFrame = FFrameRate::TransformTime(FFrameTime(DefaultLengthInFrames), DisplayRate, TickResolution).FloorToFrame();
+	MovieScene->SetPlaybackRange(TRange<FFrameNumber>(FFrameNumber(0), EndFrame));
+	MovieScene->SetWorkingRange(-0.5f, 2.5f);
+	MovieScene->SetViewRange(-0.5f, 2.5f);
+}
+
+void UAnimBenchSequence::SetPreviewCharacter(AActor* InCharacter)
+{
+	PreviewCharacter = InCharacter;
+}
+
+void UAnimBenchSequence::BindPossessableObject(const FGuid& ObjectId, UObject& PossessedObject, UObject* Context)
+{
+	// The only binding is the preview character, which the editor creates and tracks itself.
+}
+
+bool UAnimBenchSequence::CanPossessObject(UObject& Object, UObject* InPlaybackContext) const
+{
+	// Nothing from a level can be added to this sequence.
+	return false;
+}
+
+void UAnimBenchSequence::LocateBoundObjects(const FGuid& ObjectId, UObject* Context, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const
+{
+	if (ObjectId == CharacterBindingId)
+	{
+		if (AActor* Character = PreviewCharacter.Get())
+		{
+			OutObjects.Add(Character);
+		}
+	}
+}
+
+UMovieScene* UAnimBenchSequence::GetMovieScene() const
+{
+	return MovieScene;
+}
+
+UObject* UAnimBenchSequence::GetParentObject(UObject* Object) const
+{
+	return nullptr;
+}
+
+void UAnimBenchSequence::UnbindPossessableObjects(const FGuid& ObjectId)
+{
+	if (ObjectId == CharacterBindingId)
+	{
+		PreviewCharacter.Reset();
+	}
+}
+
+void UAnimBenchSequence::UnbindObjects(const FGuid& ObjectId, const TArray<UObject*>& InObjects, UObject* Context)
+{
+	UnbindPossessableObjects(ObjectId);
+}
+
+void UAnimBenchSequence::UnbindInvalidObjects(const FGuid& ObjectId, UObject* Context)
+{
+	if (ObjectId == CharacterBindingId && !PreviewCharacter.IsValid())
+	{
+		PreviewCharacter.Reset();
+	}
+}
+
+ETrackSupport UAnimBenchSequence::IsTrackSupportedImpl(TSubclassOf<UMovieSceneTrack> InTrackClass) const
+{
+	// Only the tracks that matter for character animation: Control Rig, an existing animation to build on, and root transform.
+	if (InTrackClass == UMovieSceneControlRigParameterTrack::StaticClass()
+		|| InTrackClass == UMovieSceneSkeletalAnimationTrack::StaticClass()
+		|| InTrackClass == UMovieScene3DTransformTrack::StaticClass())
+	{
+		return ETrackSupport::Supported;
+	}
+
+	return ETrackSupport::NotSupported;
+}
