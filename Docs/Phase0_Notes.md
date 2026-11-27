@@ -20,7 +20,7 @@ Engine 5.8, Windows. Test character: UE5 Mannequin (`SKM_Manny_Simple`) with `CR
 
 ## Known limitations
 
-- **No marquee selection.** Dragging in empty viewport space moves the camera instead of box-selecting controls. When a marquee ends in an asset editor, `FControlRigEditMode::FrustumSelect` does `static_cast<FAnimationViewportClient*>` on the viewport client and calls `GetBoneDrawMode()`, which reads `ConfigOption->...`. Our client is a plain `FEditorViewportClient`, so that read hit garbage memory and crashed the editor (found 2026-11-26). `FAnimBenchViewportClient` now returns false from `CanUseDragTool()` and only calls `ModeTools->StartTracking` when a gizmo axis is grabbed, so the Control Rig marquee never starts. Proper fix: build the viewport on Persona's `FAnimationViewportClient` (needs an `IPersonaPreviewScene`), then re-enable marquee.
+- **No marquee selection.** Dragging in empty viewport space moves the camera instead of box-selecting controls. When a marquee ends in an asset editor, `FControlRigEditMode::FrustumSelect` does `static_cast<FAnimationViewportClient*>` on the viewport client and calls `GetBoneDrawMode()`, which reads `ConfigOption->...`. Our client is a plain `FEditorViewportClient`, so that read hit garbage memory and crashed the editor (found 2026-11-26). `FAnimBenchViewportClient` now returns false from `CanUseDragTool()` and only calls `ModeTools->StartTracking` when a gizmo axis is grabbed, so the Control Rig marquee never starts. **Fixed 2026-11-27 (issue #2):** AnimBench now draws its own marquee instead; see `Features.md`, rank 3.
 
 ## Design, and where it differs from the handoff
 

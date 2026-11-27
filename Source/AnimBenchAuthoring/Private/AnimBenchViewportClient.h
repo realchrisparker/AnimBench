@@ -11,6 +11,11 @@ class SEditorViewport;
 /**
  * Viewport client for the AnimBench tab. It runs on the toolkit's own editor mode manager, which is where the Control Rig
  * edit mode lives, so selecting and moving controls in the viewport works without the level editor.
+ *
+ * Marquee (box) selection is done here, not by the Control Rig edit mode. The edit mode's own marquee ends in
+ * FControlRigEditMode::FrustumSelect, which in any asset editor casts the viewport client to Persona's FAnimationViewportClient
+ * and reads its bone draw settings; this client is not one, so that crashes. Our marquee selects the controls whose shapes
+ * have their pivot inside the box, through the rig's public selection API, and never reaches that code.
  */
 class FAnimBenchViewportClient : public FEditorViewportClient
 {
@@ -20,14 +25,30 @@ public:
 	//~ FEditorViewportClient interface
 	virtual void TrackingStarted(const FInputEventState& InInputState, bool bIsDraggingWidget, bool bNudge) override;
 	virtual void TrackingStopped() override;
+	virtual void UpdateMouseDelta() override;
+	virtual bool InputAxis(const FInputKeyEventArgs& Args) override;
+	virtual void ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY) override;
+	virtual void DrawCanvas(FViewport& InViewport, FSceneView& View, FCanvas& Canvas) override;
 
-	/**
-	 * Marquee selection is switched off. When a marquee ends in an asset editor, the Control Rig edit mode casts the viewport
-	 * client to Persona's FAnimationViewportClient and reads its bone draw settings; this client is not one, so that read hits
-	 * garbage memory and crashes the editor. Remove this once the viewport is built on the Persona client.
-	 */
+	/** The engine's drag tools (Ctrl+Alt drag, ortho box) would only reach the same crashing edit mode code; the marquee above replaces them. */
 	virtual bool CanUseDragTool() const override { return false; }
 
 	/** Points the camera at the front of a character with the given bounds. */
 	void FrameBounds(const FBoxSphereBounds& Bounds);
+
+private:
+	enum class EMarqueeState : uint8
+	{
+		None,
+		/** Left button down away from the gizmo; becomes a marquee once the mouse moves a few pixels, otherwise it is a click. */
+		Armed,
+		Dragging
+	};
+
+	/** Selects the controls whose shape pivots are inside the marquee (Shift: adds them to the selection). */
+	void SelectControlsInMarquee();
+
+	EMarqueeState MarqueeState = EMarqueeState::None;
+	FIntPoint MarqueeStart = FIntPoint::ZeroValue;
+	FIntPoint MarqueeEnd = FIntPoint::ZeroValue;
 };
