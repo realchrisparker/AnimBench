@@ -383,9 +383,15 @@ AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
 	USkeletalMesh* Mesh = Sequence->PreviewMesh.LoadSynchronous();
 	if (!Mesh)
 	{
-		// The viewport says so too (GetViewportMessage).
-		UE_LOG(LogAnimBench, Warning, TEXT("%s has no Preview Mesh%s. Pick one in the Details panel."), *GetNameSafe(Sequence),
-			Sequence->PreviewMesh.IsNull() ? TEXT("") : *FString::Printf(TEXT(" (%s could not be loaded)"), *Sequence->PreviewMesh.ToString()));
+		// The viewport says so too (GetViewportMessage). No mesh yet is the normal state of a new asset; a mesh that does not load is not.
+		if (Sequence->PreviewMesh.IsNull())
+		{
+			UE_LOG(LogAnimBench, Log, TEXT("%s has no Preview Mesh yet. Pick one in the Details panel."), *GetNameSafe(Sequence));
+		}
+		else
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: the Preview Mesh %s could not be loaded. Pick another one in the Details panel."), *GetNameSafe(Sequence), *Sequence->PreviewMesh.ToString());
+		}
 		return nullptr;
 	}
 

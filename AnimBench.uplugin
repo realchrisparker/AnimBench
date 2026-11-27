@@ -19,12 +19,19 @@
 		{
 			"Name": "AnimBenchAuthoring",
 			"Type": "Editor",
-			"LoadingPhase": "Default"
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [
+				"Win64"
+			]
 		}
 	],
 	"Plugins": [
 		{
 			"Name": "ControlRig",
+			"Enabled": true
+		},
+		{
+			"Name": "RigVM",
 			"Enabled": true
 		}
 	]

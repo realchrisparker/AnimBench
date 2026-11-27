@@ -6,6 +6,7 @@
 #include "IDetailCustomization.h"
 
 class FAnimBenchToolkit;
+class SWidget;
 class UAnimBenchSequence;
 
 /**
