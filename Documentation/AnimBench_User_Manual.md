@@ -1,0 +1,229 @@
+# AnimBench User Manual
+
+Version 0.1.0 · Unreal Engine 5.8 · Windows
+
+AnimBench lets you pose and animate characters inside the Unreal Editor and save the result as an ordinary Animation Sequence. You work in a dedicated tab with your character, its Control Rig and a Sequencer timeline. No level, no Level Sequence and no actors in your map are involved.
+
+## Contents
+
+1. [Requirements](#1-requirements)
+2. [Installing](#2-installing)
+3. [Quick start](#3-quick-start)
+4. [The AnimBench tab](#4-the-animbench-tab)
+5. [Choosing the character and the Control Rig](#5-choosing-the-character-and-the-control-rig)
+6. [Posing and keying](#6-posing-and-keying)
+7. [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)
+8. [Exporting to an Animation Sequence](#8-exporting-to-an-animation-sequence)
+9. [Undo, saving and reopening](#9-undo-saving-and-reopening)
+10. [Project settings](#10-project-settings)
+11. [Python scripting](#11-python-scripting)
+12. [Packaging your game](#12-packaging-your-game)
+13. [Troubleshooting](#13-troubleshooting)
+14. [Known limitations](#14-known-limitations)
+
+## 1. Requirements
+
+- Unreal Engine 5.8 on Windows.
+- A skeletal mesh to animate. Any skeleton works: humanoid or not, with or without a Control Rig of its own.
+- The Control Rig and RigVM plugins. They ship with the engine and are turned on automatically when AnimBench is enabled.
+
+## 2. Installing
+
+**From Fab:** install AnimBench to your engine from the Epic Games Launcher or Fab, then open your project and turn it on in **Edit > Plugins** (search for "AnimBench"). Restart the editor when asked.
+
+**From a zip:** unzip it so that the `AnimBench` folder sits in your project's `Plugins` folder (`YourProject/Plugins/AnimBench/AnimBench.uplugin`), then open the project. If the plugin is not on yet, turn it on in **Edit > Plugins**.
+
+AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#12-packaging-your-game)).
+
+## 3. Quick start
+
+1. In the Content Browser, click **Add > Animation > AnimBench Sequence** and name the new asset.
+2. Double-click it. The AnimBench tab opens.
+3. In the **Details** panel, pick your character's skeletal mesh as the **Preview Mesh**. The character appears in the viewport.
+4. Optionally pick a **Control Rig** made for that character (see [section 5](#5-choosing-the-character-and-the-control-rig)). Without one, AnimBench gives you a basic FK rig with one control per bone, which works on any skeleton.
+5. Click a control in the viewport and drag its gizmo. Auto-key is on, so the change is keyed at the current frame.
+6. Move the playhead to another frame and pose again. Scrub the timeline to see the motion.
+7. Click **Export** in the toolbar and choose where to save the Animation Sequence.
+8. Save the AnimBench Sequence too (Ctrl+S), so you can come back and change the animation later.
+
+## 4. The AnimBench tab
+
+```
++------------------------------+-------------+
+|           Viewport           |   Details   |
++------------------------------+-------------+
+|           Timeline (Sequencer)             |
++--------------------------------------------+
+```
+
+- **Viewport:** the character with its Control Rig controls. The camera works as in other editor viewports (see [Posing and keying](#6-posing-and-keying)).
+- **Details:** the Preview Mesh and the Control Rig.
+- **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
+
+The toolbar has two AnimBench buttons:
+
+- **Frame Character** points the camera at the character.
+- **Export** bakes the animation into an Animation Sequence asset.
+
+## 5. Choosing the character and the Control Rig
+
+### Preview Mesh
+
+Any skeletal mesh can be the Preview Mesh. You can change it at any time:
+
+- **A mesh on the same skeleton** (for example another outfit of the same character) is swapped in place. Keys and animation clips stay.
+- **A mesh on a different skeleton** needs a different rig. The Control Rig track is rebuilt for the new skeleton, which removes its keys, and animation clips made for the old skeleton are removed. AnimBench asks before it removes anything, and the change can be undone.
+
+When the asset has no Preview Mesh yet, or the mesh cannot be loaded, the viewport says so.
+
+### Control Rig
+
+Click the **Control Rig** row in the Details panel to open the rig picker:
+
+- **Works on any skeleton:** the **Basic FK rig**. It builds one control per bone from the mesh's own skeleton.
+- **Made for <skeleton>:** Control Rigs in your project that were made for the Preview Mesh's skeleton. Pick one of these when it exists. For example, the UE5 Mannequin comes with `CR_Mannequin_Body`.
+- **Rigs made for other skeletons:** everything else. A rig made for another skeleton can still work when the bone names match.
+
+Both kinds of Control Rig work: Control Rig Blueprints, and the Control Rig assets that Unreal 5.8 creates by default.
+
+AnimBench checks that the rig fits the mesh. A rig fits when it has at least 60% of the mesh's bones. If it does not, AnimBench asks whether to use it anyway; its controls for bones the mesh lacks then do nothing. If you say no, the Basic FK rig is used.
+
+Two kinds of rig cannot be used, and AnimBench falls back to the Basic FK rig with a message:
+
+- **Rig modules**, which are parts for building modular rigs, not rigs to pose with.
+- **Rigs without a Backwards Solve event.** AnimBench always uses the rig as a layer, and a layer needs it.
+
+Changing the rig replaces the Control Rig track, so its keys are removed. AnimBench asks first, and the change can be undone.
+
+## 6. Posing and keying
+
+**Selecting controls**
+
+- Click a control to select it.
+- Shift+click adds a control to the selection; Ctrl+click toggles one.
+- **Box select:** press the left mouse button on empty space (not on a control or the gizmo) and drag. The controls inside the box are selected. Hold Shift to add them to the current selection. Clicking empty space clears the selection.
+- Selecting a control also selects its row in the timeline, and the other way round.
+
+**Moving controls:** drag the gizmo. Switch between move, rotate and scale with the buttons at the top left of the viewport. While auto-key is on (the default), every change is keyed at the playhead.
+
+**Camera**
+
+- Alt + left drag: orbit.
+- Right drag: look around (and fly with W, A, S, D while held).
+- Middle drag: pan.
+- Mouse wheel: zoom.
+- **Frame Character** (toolbar): point the camera at the character again.
+
+A left drag without Alt is a box select, not a camera move, as in Epic's Control Rig editor. You can turn this off with Epic's Control Rig Editor setting **Left Mouse Drag Does Marquee** (search for it in **Edit > Editor Preferences**).
+
+**Keys and timing:** use the timeline as in any Sequencer: move, copy, paste and delete keys, change their interpolation, or edit them in the curve editor.
+
+## 7. Animating on top of an existing animation
+
+The Control Rig is always a **layer**. Its keys are added on top of whatever plays underneath, so you can adjust an existing animation without rebuilding it:
+
+1. In the timeline, click **+** (Add) on the character's row and add an **Animation** track.
+2. Pick the Animation Sequence to build on. It must be made for the same skeleton (or a compatible one).
+3. Pose the character with the Control Rig. Your keys offset the animation underneath. With no keys, the animation plays as it is, apart from what the rig itself does: some rigs nudge a few bones even without keys (the UE5 Mannequin's `CR_Mannequin_Body` moves the calves and feet slightly, exactly as it does in Epic's own Level Sequences). The Basic FK rig changes nothing.
+
+You can stack several animation clips on the Animation track, trim them and blend them as in Sequencer.
+
+> Note: Epic's own "Anim Layers" panel is tied to Level Sequences and is not used here. The layering above is AnimBench's own.
+
+## 8. Exporting to an Animation Sequence
+
+Click **Export** in the toolbar. A save dialog opens:
+
+- By default the new asset is named `<YourSequence>_Anim` and placed next to the AnimBench Sequence.
+- To replace an animation you exported before, pick that existing asset. The dialog warns before overwriting.
+
+The export bakes everything the character does in the timeline: the animation clips underneath and the Control Rig layer on top. It uses the Preview Mesh's skeleton, and an existing asset you overwrite must use the same skeleton. The retarget source of the exported animation is set from the Preview Mesh, so it retargets correctly onto other characters.
+
+**What gets exported:** the timeline's **playback range**, the area between the green and red markers. Set the range to the length you want before exporting. AnimBench keeps the range where you put it; it does not resize it to fit your keys.
+
+A message appears when the export is done, with a link to the new asset in the Content Browser. **Save the exported animation** (it is created or changed, not saved).
+
+Exporting is not an undo step. Undo after an export undoes your last edit, not the export.
+
+## 9. Undo, saving and reopening
+
+- Undo and redo (Ctrl+Z, Ctrl+Y) work for posing, keys, timeline edits, animation clips, and changing the Preview Mesh or the Control Rig. The character in the viewport follows undo and redo.
+- The tab title shows an asterisk (*) when the asset has unsaved changes. Save with Ctrl+S or the save button in the toolbar.
+- Closing the tab does not ask to save; the editor lists unsaved assets when you quit, as for every asset in Unreal.
+- Everything is stored in the AnimBench Sequence asset: the mesh, the rig, keys, animation clips and timeline settings. Reopen it any time to keep working.
+
+## 10. Project settings
+
+**Project Settings > Plugins > AnimBench** sets what new AnimBench Sequences start with:
+
+- **Default Preview Mesh:** the mesh every new asset gets.
+- **Default Control Rig:** the rig every new asset gets. Leave it empty to start with the Basic FK rig.
+
+Both are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
+
+## 11. Python scripting
+
+AnimBench can be driven from editor Python (and from Editor Utility Blueprints) through `unreal.AnimBenchEditorLibrary`. The **Python Editor Script Plugin** must be enabled in your project; blank projects do not have it on by default.
+
+| Function | What it does |
+| --- | --- |
+| `set_preview_mesh(sequence, mesh)` | Sets the Preview Mesh, the same as the Details panel, without asking questions. Undoable. |
+| `set_control_rig(sequence, rig, use_even_if_it_does_not_fit=False)` | Sets the Control Rig: a Control Rig Blueprint, its class, or a Control Rig asset. `None` means the Basic FK rig. A rig that does not fit is replaced by the FK rig unless `use_even_if_it_does_not_fit` is `True`. |
+| `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
+| `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
+| `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence. The sequence's AnimBench tab must be open. |
+
+When the AnimBench tab is open, changing the mesh or the rig rebuilds the character right away. When it is closed, the setting is stored and the character is built the next time the asset opens.
+
+Keys can be set with Unreal's Sequencer scripting API, because an AnimBench Sequence is a regular movie scene sequence.
+
+The `Documentation/Python` folder of the plugin has three complete examples:
+
+- `01_create_sequence.py`: create an AnimBench Sequence for a mesh, give it the best-fitting rig, and open it.
+- `02_key_a_control.py`: key a control's rotation at two frames.
+- `03_batch_export.py`: export every AnimBench Sequence in a folder to an Animation Sequence next to it.
+
+Run them with **Tools > Execute Python Script**, or paste them into the Output Log with the command box set to **Python**. Edit the paths at the top of each file first.
+
+## 12. Packaging your game
+
+AnimBench is an editor-only plugin. When you cook or package your project:
+
+- **AnimBench Sequence assets are left out automatically**, even with "cook everything" settings. They are work files, like a source file.
+- **The Animation Sequences you exported are normal game assets** and are packaged like any other animation.
+
+Keep the plugin enabled in the project. It does not add code or content to your game.
+
+## 13. Troubleshooting
+
+**The viewport says "No character yet" or that the Preview Mesh could not be loaded.**
+Pick a Preview Mesh in the Details panel. If the mesh was moved or deleted, pick it again from its new place.
+
+**A message says the Control Rig "cannot be used" and the Basic FK rig is used instead.**
+The message gives the reason: the rig could not be loaded, is a rig module, has no Backwards Solve event, or does not fit the mesh. Pick another rig, or use the FK rig.
+
+**The rig picker says no Control Rig is made for this skeleton.**
+Your project has no rig made for that skeleton. Use the Basic FK rig, try a rig from "Rigs made for other skeletons", or create a Control Rig for your character.
+
+**Export says the target uses a different skeleton.**
+An existing Animation Sequence can only be overwritten by an export for the same skeleton. Choose a new asset name instead.
+
+**`export_to_anim_sequence` returns False in Python.**
+Open the sequence's AnimBench tab first (`unreal.AssetEditorSubsystem.open_editor_for_assets`). The Output Log says why the export failed.
+
+**Moving a control does not create a key.**
+Check that auto-key is on in the timeline toolbar. AnimBench turns it on when the tab opens, but you can turn it off.
+
+**After switching to a mesh with a different skeleton, my keys are gone.**
+A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
+
+## 14. Known limitations
+
+- Unreal Engine 5.8, Windows only.
+- One character per AnimBench Sequence.
+- Epic's Anim Layers panel does not work with AnimBench Sequences (it is built for Level Sequences). Use the Animation track under the rig instead (see [section 7](#7-animating-on-top-of-an-existing-animation)).
+- Exporting is not an undo step.
+
+---
+
+AnimBench © 2026 Job Studios. All rights reserved. See `LICENSE`.

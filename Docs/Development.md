@@ -1,0 +1,27 @@
+# AnimBench: development notes
+
+Internal. Not shipped (see `Config/FilterPlugin.ini`): buyers get `README.md`, `LICENSE` and `Documentation/`.
+
+## Where things are
+
+- `Source/AnimBenchAuthoring`: the only module, Editor type, so nothing ships in a game build.
+- `Documentation/`: the user manual and the Python examples. Shipped.
+- `Docs/`: internal notes. [Features.md](Features.md) is the ranked plan and the record of what was checked; [Phase0_Notes.md](Phase0_Notes.md) and [Phase1_Notes.md](Phase1_Notes.md) are the spike notes.
+- Issues and the project board: GitHub `realchrisparker/AnimBench`, project "AnimBench".
+
+## Naming
+
+- Brand and plugin: `AnimBench` (one word everywhere; "Anim Bench" only in listing text and tags, for search).
+- Class prefix: `AB`.
+- Module: `AnimBenchAuthoring`. `AnimBenchScripting` is reserved for the editor scripting tools, if they are added.
+- Authoring asset: `UAnimBenchSequence`, shown as "AnimBench Sequence".
+- Blueprint and Python category root: `AnimBench|...`.
+- Log category: `LogAnimBench`.
+
+## Building a release
+
+Steps are in `E:\Unreal\Games\Distribution\Plugins\AnimBench\Documents\Plugin Build.txt`. In short: `RunUAT BuildPlugin -StrictIncludes -TargetPlatforms=Win64` into `Distribution\Plugins\AnimBench\Zips`, then zip without `Intermediate`. Expect zero AnimBench warnings.
+
+## Engine
+
+UE 5.8, Win64 only for version 1. The code copies two private engine routines (adding the Control Rig track, activating the edit mode); see "Places that depend on engine internals" in [Phase0_Notes.md](Phase0_Notes.md) and rank 30 in [Features.md](Features.md).
