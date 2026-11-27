@@ -129,6 +129,15 @@ private:
 	void RemoveAnimationClips(const TArray<UMovieSceneSection*>& Clips);
 	/** After undo or redo: makes the preview character, the rig bindings and the edit mode match the asset again. */
 	void SyncCharacterWithAsset();
+	/** Every section in the sequence, on the character and at the root. */
+	TArray<UMovieSceneSection*> GetAllSections() const;
+	/** Before any undo or redo: remembers the sections, so PostUndo/PostRedo can tell whether one was taken away. */
+	void OnBeforeUndoRedo(const FTransactionContext& Context);
+	/**
+	 * When an undo or redo removed a section (an animation clip, a rig section), its pose would stay on the character: Sequencer only
+	 * restores the pose underneath when it deletes a track itself. Restore it here the same way, then let Sequencer evaluate again.
+	 */
+	void RestorePoseIfSectionsWereRemoved();
 	void ActivateControlRigEditMode();
 	void ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset);
 	void FrameCharacter();
@@ -149,6 +158,10 @@ private:
 	TSharedPtr<SBox> TimelineBox;
 
 	TWeakObjectPtr<AActor> PreviewCharacter;
+
+	/** The sections that existed just before the current undo or redo. */
+	TArray<TWeakObjectPtr<UMovieSceneSection>> SectionsBeforeUndo;
+	FDelegateHandle BeforeUndoRedoHandle;
 
 	static const FName ViewportTabId;
 	static const FName DetailsTabId;

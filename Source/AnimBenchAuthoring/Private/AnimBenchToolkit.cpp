@@ -24,6 +24,7 @@
 #include "DetailsViewArgs.h"
 #include "EditMode/ControlRigEditMode.h"
 #include "Editor.h"
+#include "Editor/TransBuffer.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "Exporters/AnimSeqExportOption.h"
@@ -260,6 +261,11 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 	// The Sequencer needs the toolkit host (for the edit mode manager), so it is created once the host exists.
 	CreateSequencer();
 	SetupCharacter();
+
+	if (UTransBuffer* TransBuffer = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr)
+	{
+		BeforeUndoRedoHandle = TransBuffer->OnBeforeRedoUndo().AddSP(this, &FAnimBenchToolkit::OnBeforeUndoRedo);
+	}
 }
 
 void FAnimBenchToolkit::CreateEditorModeManager()
@@ -828,12 +834,51 @@ bool FAnimBenchToolkit::MatchesContext(const FTransactionContext& InContext, con
 
 void FAnimBenchToolkit::PostUndo(bool bSuccess)
 {
+	RestorePoseIfSectionsWereRemoved();
 	SyncCharacterWithAsset();
 }
 
 void FAnimBenchToolkit::PostRedo(bool bSuccess)
 {
+	RestorePoseIfSectionsWereRemoved();
 	SyncCharacterWithAsset();
+}
+
+TArray<UMovieSceneSection*> FAnimBenchToolkit::GetAllSections() const
+{
+	const UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	return MovieScene ? MovieScene->GetAllSections() : TArray<UMovieSceneSection*>();
+}
+
+void FAnimBenchToolkit::OnBeforeUndoRedo(const FTransactionContext& Context)
+{
+	SectionsBeforeUndo.Reset();
+	for (UMovieSceneSection* Section : GetAllSections())
+	{
+		SectionsBeforeUndo.Add(Section);
+	}
+}
+
+void FAnimBenchToolkit::RestorePoseIfSectionsWereRemoved()
+{
+	const TArray<UMovieSceneSection*> Sections = GetAllSections();
+	bool bRemoved = false;
+	for (const TWeakObjectPtr<UMovieSceneSection>& Before : SectionsBeforeUndo)
+	{
+		if (!Before.IsValid() || !Sections.Contains(Before.Get()))
+		{
+			bRemoved = true;
+			break;
+		}
+	}
+	SectionsBeforeUndo.Reset();
+
+	if (bRemoved && Sequencer.IsValid())
+	{
+		// What Sequencer does when it deletes a track: put back the pose from before Sequencer animated the character. The next
+		// evaluation applies what is left.
+		Sequencer->RestorePreAnimatedState();
+	}
 }
 
 void FAnimBenchToolkit::SyncCharacterWithAsset()
@@ -1230,6 +1275,12 @@ TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_Timeline(const FSpawnTabArgs& A
 
 void FAnimBenchToolkit::OnClose()
 {
+	if (UTransBuffer* TransBuffer = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr)
+	{
+		TransBuffer->OnBeforeRedoUndo().Remove(BeforeUndoRedoHandle);
+	}
+	BeforeUndoRedoHandle.Reset();
+
 	// Stop Sequencer first: it holds the Control Rig and the character.
 	if (Sequencer.IsValid())
 	{
