@@ -27,6 +27,8 @@ public:
 	SLATE_BEGIN_ARGS(SAnimBenchViewport) {}
 		SLATE_ARGUMENT(FEditorModeTools*, ModeTools)
 		SLATE_ARGUMENT(TSharedPtr<FAnimBenchPreviewScene>, PreviewScene)
+		/** Shown across the middle of the viewport when not empty (for example: no character yet). */
+		SLATE_ATTRIBUTE(FText, Message)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -42,8 +44,10 @@ protected:
 	//~ SEditorViewport interface
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override;
 	virtual TSharedPtr<SWidget> BuildViewportToolbar() override;
+	virtual void PopulateViewportOverlays(TSharedRef<SOverlay> Overlay) override;
 
 private:
+	TAttribute<FText> Message;
 	FEditorModeTools* ModeTools = nullptr;
 	TWeakPtr<FAnimBenchPreviewScene> PreviewScene;
 	TSharedPtr<FAnimBenchViewportClient> ViewportClient;

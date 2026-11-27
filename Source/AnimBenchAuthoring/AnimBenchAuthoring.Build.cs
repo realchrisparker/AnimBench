@@ -15,7 +15,8 @@ public class AnimBenchAuthoring : ModuleRules
 			"CoreUObject",
 			"Engine",
 			"MovieScene",
-			"DeveloperSettings"
+			"DeveloperSettings",
+			"ControlRig" // the public headers hold FControlRigAssetSoftReference
 		});
 
 		// Persona and RigVM are needed because the Control Rig edit mode header includes theirs.
@@ -37,7 +38,6 @@ public class AnimBenchAuthoring : ModuleRules
 			"Sequencer",
 			"SequencerCore",
 			"AnimationCore",
-			"ControlRig",
 			"ControlRigEditor",
 			"RigVM",
 			"Persona"

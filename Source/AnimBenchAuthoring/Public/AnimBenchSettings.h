@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ControlRigAssetReference.h"
 #include "Engine/DeveloperSettings.h"
 #include "AnimBenchSettings.generated.h"
 
@@ -22,7 +23,10 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "New Assets")
 	TSoftObjectPtr<USkeletalMesh> DefaultPreviewMesh;
 
-	/** Control Rig given to every new AnimBench Sequence. When empty, a basic FK rig is used. */
+	/**
+	 * Control Rig given to every new AnimBench Sequence. When empty, a basic FK rig is used. A rig that does not fit the mesh of a new
+	 * asset is replaced by the FK rig when the asset is opened.
+	 */
 	UPROPERTY(Config, EditAnywhere, Category = "New Assets")
-	TSoftClassPtr<UControlRig> DefaultControlRigClass;
+	FControlRigAssetSoftReference DefaultControlRig;
 };

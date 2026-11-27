@@ -22,7 +22,7 @@ UObject* UAnimBenchSequenceFactory::FactoryCreateNew(UClass* InClass, UObject* I
 	// Start from the project's default character so the new asset opens ready to pose.
 	const UAnimBenchSettings* Settings = GetDefault<UAnimBenchSettings>();
 	NewSequence->PreviewMesh = Settings->DefaultPreviewMesh;
-	NewSequence->ControlRigClass = Settings->DefaultControlRigClass;
+	NewSequence->ControlRig = Settings->DefaultControlRig;
 
 	return NewSequence;
 }

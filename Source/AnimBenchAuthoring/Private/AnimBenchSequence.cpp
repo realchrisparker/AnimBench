@@ -38,6 +38,20 @@ void UAnimBenchSequence::Initialize()
 	MovieScene->SetViewRange(-0.5f, 2.5f);
 }
 
+void UAnimBenchSequence::PostLoad()
+{
+	Super::PostLoad();
+
+	if (!ControlRigClass_DEPRECATED.IsNull())
+	{
+		if (!ControlRig.IsValid())
+		{
+			ControlRig = FControlRigAssetSoftReference(ControlRigClass_DEPRECATED);
+		}
+		ControlRigClass_DEPRECATED.Reset();
+	}
+}
+
 void UAnimBenchSequence::SetPreviewCharacter(AActor* InCharacter)
 {
 	PreviewCharacter = InCharacter;

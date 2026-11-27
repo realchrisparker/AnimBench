@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ControlRigAssetReference.h"
+#include "EditorUndoClient.h"
 #include "Toolkits/AssetEditorToolkit.h"
 #include "UObject/GCObject.h"
 
@@ -16,9 +18,10 @@ class UAnimBenchSequence;
 class UAnimSequence;
 class UControlRig;
 class UMovieSceneControlRigParameterTrack;
+class UMovieSceneSection;
 class USkeletalMesh;
 class USkeletalMeshComponent;
-struct FPropertyChangedEvent;
+class USkeleton;
 
 /**
  * The AnimBench editor tab.
@@ -31,7 +34,7 @@ struct FPropertyChangedEvent;
  *
  * The character lives in the toolkit's own preview world. Nothing is taken from a level.
  */
-class FAnimBenchToolkit : public FAssetEditorToolkit, public FGCObject
+class FAnimBenchToolkit : public FAssetEditorToolkit, public FGCObject, public FSelfRegisteringEditorUndoClient
 {
 public:
 	FAnimBenchToolkit();
@@ -49,14 +52,24 @@ public:
 	void Export();
 
 	/**
-	 * Switches the character to another mesh. A mesh on the same skeleton is swapped in place. A different skeleton cannot use the
-	 * current Control Rig, so the Control Rig track is rebuilt for it and the keys on the old track are dropped; with
-	 * bAskBeforeDiscardingKeys the user is asked first. Returns false when the user said no or there is no mesh.
+	 * Switches the character to another mesh, as one undoable step. A mesh on the same skeleton is swapped in place. A different
+	 * skeleton cannot use the current Control Rig, so the Control Rig track is rebuilt for it (its keys are dropped) and animation clips
+	 * made for the old skeleton are removed. bInteractive asks before anything is lost and before a rig that does not fit is used.
+	 * Returns false when the user said no or there is no mesh.
 	 */
-	bool ChangePreviewMesh(USkeletalMesh* NewMesh, bool bAskBeforeDiscardingKeys);
+	bool ChangePreviewMesh(USkeletalMesh* NewMesh, bool bInteractive);
 
-	/** Rebuilds the Control Rig track from the sequence's Control Rig Class (the keys on the old track are dropped; asks first if asked to). */
-	bool ChangeControlRigClass(bool bAskBeforeDiscardingKeys);
+	/**
+	 * Uses another Control Rig (empty means the basic FK rig), as one undoable step: the Control Rig track is rebuilt and its keys are
+	 * dropped. A rig that does not fit the mesh, or cannot be a layer, is replaced by the FK rig. bInteractive asks before keys are lost
+	 * and offers to use a rig that does not fit anyway; bUseEvenIfItDoesNotFit skips the fit check. Returns false when the user said no.
+	 */
+	bool ChangeControlRig(const FControlRigAssetSoftReference& NewRig, bool bInteractive, bool bUseEvenIfItDoesNotFit = false);
+
+	//~ FEditorUndoClient interface
+	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
+	virtual void PostUndo(bool bSuccess) override;
+	virtual void PostRedo(bool bSuccess) override;
 
 	//~ FAssetEditorToolkit interface
 	virtual FName GetToolkitFName() const override;
@@ -87,27 +100,41 @@ private:
 	/** Spawns the character into the preview world and gives it a binding and a Control Rig track. Safe to call repeatedly. */
 	void SetupCharacter();
 	AActor* SpawnPreviewCharacter();
+	enum class ERigBuildResult : uint8
+	{
+		Built,
+		DoesNotFit,
+		Failed
+	};
+
 	/**
-	 * Adds the Control Rig track from the sequence's Control Rig Class. The rig is always a layer (additive), so an existing animation
-	 * can sit under it, and it has to fit the preview mesh's skeleton. A rig that cannot be a layer or does not fit is replaced by
-	 * the basic FK rig, which works on any skeleton, and the user is told.
+	 * Adds the Control Rig track from the sequence's Control Rig. The rig is always a layer (additive), so an existing animation can sit
+	 * under it, and it has to fit the preview mesh's skeleton. A rig that cannot be a layer or does not fit is replaced by the basic FK
+	 * rig, which works on any skeleton, and the user is told. bAskIfRigDoesNotFit offers to use a rig that does not fit anyway.
 	 */
-	void AddControlRigTrack();
-	/** Creates one rig track for RigClass. Returns false (and adds nothing) when the rig does not fit the mesh. */
-	bool BuildRigTrack(UClass* RigClass, USkeletalMeshComponent& MeshComponent, FText& OutWhyNot);
+	void AddControlRigTrack(bool bAskIfRigDoesNotFit = false, bool bSkipFitCheck = false);
+	/** Creates one rig track. Adds nothing unless it returns Built. */
+	ERigBuildResult BuildRigTrack(const FControlRigAssetStrongReference& Rig, USkeletalMeshComponent& MeshComponent, bool bCheckFit, FText& OutWhyNot);
 	void RemoveRigTracks();
 	/** Replaces the rig track with a new one built from the current settings. */
-	void RebuildRigTrack();
+	void RebuildRigTrack(bool bAskIfRigDoesNotFit = false, bool bSkipFitCheck = false);
+	bool HasRigTrack() const;
 	bool RigTrackHasKeys() const;
-	/** The class of the rig on the current track, or null when it is the basic FK rig or there is no track. */
-	UClass* GetCurrentRigClass() const;
+	/** The rig on the current track, or empty when it is the basic FK rig or there is no track. */
+	FControlRigAssetSoftReference GetCurrentRig() const;
 	/** A rig track that was saved before layering existed, or for another skeleton, is rebuilt (if it has no keys) or reported (if it does). */
 	void EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrack* Track);
+	/** Animation clips on the character that cannot play on Skeleton. */
+	TArray<UMovieSceneSection*> FindAnimationClipsNotFor(const USkeleton* Skeleton) const;
+	void RemoveAnimationClips(const TArray<UMovieSceneSection*>& Clips);
+	/** After undo or redo: makes the preview character, the rig bindings and the edit mode match the asset again. */
+	void SyncCharacterWithAsset();
 	void ActivateControlRigEditMode();
 	void ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset);
 	void FrameCharacter();
+	USkeletalMeshComponent* GetPreviewMeshComponent() const;
+	FText GetViewportMessage() const;
 
-	void OnDetailsPropertyChanged(const FPropertyChangedEvent& PropertyChangedEvent);
 	UObject* GetPlaybackContext() const;
 
 private:

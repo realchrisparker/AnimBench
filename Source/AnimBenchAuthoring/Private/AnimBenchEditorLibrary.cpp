@@ -3,12 +3,15 @@
 #include "AnimBenchEditorLibrary.h"
 
 #include "AnimBenchLog.h"
+#include "AnimBenchRigList.h"
 #include "AnimBenchSequence.h"
 #include "AnimBenchToolkit.h"
 
+#include "Animation/Skeleton.h"
 #include "ControlRig.h"
 #include "Editor.h"
 #include "Engine/SkeletalMesh.h"
+#include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
 namespace AnimBenchLibraryPrivate
@@ -64,28 +67,49 @@ bool UAnimBenchEditorLibrary::SetPreviewMesh(UAnimBenchSequence* Sequence, USkel
 
 	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
 	{
-		return Toolkit->ChangePreviewMesh(Mesh, /*bAskBeforeDiscardingKeys*/ false);
+		return Toolkit->ChangePreviewMesh(Mesh, /*bInteractive*/ false);
 	}
 
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetMesh", "Set Preview Mesh"));
 	Sequence->Modify();
 	Sequence->PreviewMesh = Mesh;
 	return true;
 }
 
-bool UAnimBenchEditorLibrary::SetControlRigClass(UAnimBenchSequence* Sequence, UClass* ControlRigClass)
+bool UAnimBenchEditorLibrary::SetControlRig(UAnimBenchSequence* Sequence, UObject* Rig, bool bUseEvenIfItDoesNotFit)
 {
-	if (!Sequence || (ControlRigClass && !ControlRigClass->IsChildOf(UControlRig::StaticClass())))
+	const FControlRigAssetSoftReference Reference(Rig);
+	if (!Sequence || (Rig && !Reference.IsValid()))
 	{
-		UE_LOG(LogAnimBench, Warning, TEXT("SetControlRigClass needs a valid AnimBench Sequence and a Control Rig class (or none for the FK rig)."));
+		UE_LOG(LogAnimBench, Warning, TEXT("SetControlRig needs a valid AnimBench Sequence and a Control Rig Blueprint, class or asset (or None for the FK rig); got %s."), *GetPathNameSafe(Rig));
 		return false;
 	}
 
-	Sequence->Modify();
-	Sequence->ControlRigClass = ControlRigClass;
-
 	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
 	{
-		return Toolkit->ChangeControlRigClass(/*bAskBeforeDiscardingKeys*/ false);
+		return Toolkit->ChangeControlRig(Reference, /*bInteractive*/ false, bUseEvenIfItDoesNotFit);
 	}
+
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetRig", "Set Control Rig"));
+	Sequence->Modify();
+	Sequence->ControlRig = Reference;
 	return true;
+}
+
+UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)
+{
+	return Sequence ? Sequence->ControlRig.LoadSynchronous(/*bForceLoad*/ true) : nullptr;
+}
+
+TArray<FString> UAnimBenchEditorLibrary::FindControlRigs(USkeletalMesh* Mesh, bool bOnlyMadeForMesh)
+{
+	TArray<FString> Paths;
+	for (const FAnimBenchRigEntry& Entry : AnimBenchRigs::FindLayerableRigs(Mesh ? Mesh->GetSkeleton() : nullptr))
+	{
+		if (!bOnlyMadeForMesh || Entry.bMadeForSkeleton)
+		{
+			Paths.Add(Entry.Path);
+		}
+	}
+	return Paths;
 }

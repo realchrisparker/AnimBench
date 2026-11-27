@@ -4,7 +4,9 @@
 
 #include "AnimBenchLog.h"
 #include "AnimBenchPreviewScene.h"
+#include "AnimBenchRigList.h"
 #include "AnimBenchSequence.h"
+#include "AnimBenchSequenceDetails.h"
 #include "AnimBenchViewportClient.h"
 #include "SAnimBenchViewport.h"
 
@@ -42,9 +44,12 @@
 #include "Rigs/FKControlRig.h"
 #include "Rigs/RigHierarchy.h"
 #include "Rigs/RigHierarchyElements.h"
+#include "ScopedTransaction.h"
+#include "Sections/MovieSceneSkeletalAnimationSection.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "SequencerSettings.h"
+#include "Tracks/MovieSceneSkeletalAnimationTrack.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Layout/SBox.h"
@@ -69,6 +74,18 @@ namespace AnimBenchToolkitPrivate
 			return FKRig->GetApplyMode() == EControlRigFKRigExecuteMode::Additive;
 		}
 		return ControlRig && ControlRig->IsAdditive();
+	}
+
+	bool IsFKRig(const FControlRigAssetStrongReference& Rig)
+	{
+		return Rig.GetBlueprintClass().Get() == UFKControlRig::StaticClass();
+	}
+
+	FString GetRigName(const FControlRigAssetStrongReference& Rig)
+	{
+		FString Name = Rig.GetName();
+		Name.RemoveFromEnd(TEXT("_C"));
+		return Name;
 	}
 
 	bool SectionHasKeys(const UMovieSceneSection* Section)
@@ -100,6 +117,71 @@ namespace AnimBenchToolkitPrivate
 		{
 			Item->SetCompletionState(bSuccess ? SNotificationItem::CS_Success : SNotificationItem::CS_Fail);
 		}
+	}
+
+	/** A layered rig is solved backwards from the pose underneath it, so it needs a Backwards Solve event. The FK rig handles layering itself. */
+	bool SupportsBackwardsSolve(const FControlRigAssetStrongReference& Rig)
+	{
+		return IsFKRig(Rig) || Rig.GetSupportedEvents().Contains(FRigUnit_InverseExecution::EventName);
+	}
+
+	/**
+	 * A rig fits a mesh when it has most of the mesh's bones, by name. This is the direction that matters: a full body rig often has
+	 * extra bones of its own that the mesh lacks (the Mannequin rig has 346 against the mesh's 89), so the rig's bones missing from
+	 * the mesh say nothing. Rigs and meshes from different packs but the same skeleton layout still fit.
+	 */
+	bool RigFitsMesh(const UControlRig& ControlRig, const USkeletalMesh& Mesh, FText& OutWhyNot)
+	{
+		constexpr int32 MinCoveragePercent = 60;
+
+		if (Cast<UFKControlRig>(&ControlRig))
+		{
+			return true; // builds itself from whatever skeleton it is bound to
+		}
+
+		const URigHierarchy* Hierarchy = ControlRig.GetHierarchy();
+		if (!Hierarchy)
+		{
+			return true;
+		}
+
+		TSet<FName> RigBones;
+		for (const FRigBoneElement* Bone : Hierarchy->GetBones())
+		{
+			RigBones.Add(Bone->GetFName());
+		}
+
+		const FReferenceSkeleton& RefSkeleton = Mesh.GetRefSkeleton();
+		const int32 MeshBoneCount = RefSkeleton.GetNum();
+		if (RigBones.IsEmpty() || MeshBoneCount == 0)
+		{
+			return true; // a rig without bones (controls only) has nothing to compare
+		}
+
+		int32 Covered = 0;
+		FName FirstMissing;
+		for (int32 BoneIndex = 0; BoneIndex < MeshBoneCount; ++BoneIndex)
+		{
+			const FName BoneName = RefSkeleton.GetBoneName(BoneIndex);
+			if (RigBones.Contains(BoneName))
+			{
+				++Covered;
+			}
+			else if (FirstMissing.IsNone())
+			{
+				FirstMissing = BoneName;
+			}
+		}
+
+		if (Covered * 100 >= MeshBoneCount * MinCoveragePercent)
+		{
+			return true;
+		}
+
+		OutWhyNot = FText::Format(
+			LOCTEXT("RigDoesNotFit", "It was made for another skeleton: it has only {0} of the {1} bones in {2} (for example {3} is missing)."),
+			Covered, MeshBoneCount, FText::FromString(Mesh.GetName()), FText::FromName(FirstMissing));
+		return false;
 	}
 }
 
@@ -197,8 +279,14 @@ void FAnimBenchToolkit::CreateDetailsView()
 	Args.NameAreaSettings = FDetailsViewArgs::HideNameArea;
 
 	DetailsView = PropertyModule.CreateDetailView(Args);
+
+	// The character rows go through this toolkit, so changing the mesh or the rig rebuilds the track in one undoable step.
+	const TWeakPtr<FAnimBenchToolkit> WeakToolkit = StaticCastSharedRef<FAnimBenchToolkit>(AsShared());
+	DetailsView->RegisterInstancedCustomPropertyLayout(UAnimBenchSequence::StaticClass(), FOnGetDetailCustomizationInstance::CreateLambda([WeakToolkit]()
+	{
+		return MakeShared<FAnimBenchSequenceDetails>(WeakToolkit);
+	}));
 	DetailsView->SetObject(Sequence);
-	DetailsView->OnFinishedChangingProperties().AddRaw(this, &FAnimBenchToolkit::OnDetailsPropertyChanged);
 }
 
 void FAnimBenchToolkit::CreateSequencer()
@@ -289,7 +377,9 @@ AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
 	USkeletalMesh* Mesh = Sequence->PreviewMesh.LoadSynchronous();
 	if (!Mesh)
 	{
-		UE_LOG(LogAnimBench, Warning, TEXT("%s has no Preview Mesh. Pick one in the Details panel."), *GetNameSafe(Sequence));
+		// The viewport says so too (GetViewportMessage).
+		UE_LOG(LogAnimBench, Warning, TEXT("%s has no Preview Mesh%s. Pick one in the Details panel."), *GetNameSafe(Sequence),
+			Sequence->PreviewMesh.IsNull() ? TEXT("") : *FString::Printf(TEXT(" (%s could not be loaded)"), *Sequence->PreviewMesh.ToString()));
 		return nullptr;
 	}
 
@@ -313,134 +403,104 @@ AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
 	return Character;
 }
 
-namespace AnimBenchToolkitPrivate
+USkeletalMeshComponent* FAnimBenchToolkit::GetPreviewMeshComponent() const
 {
-	/** A layered rig is solved backwards from the pose underneath it, so it needs a Backwards Solve event. The FK rig handles layering itself. */
-	bool SupportsBackwardsSolve(UClass* RigClass)
-	{
-		return RigClass == UFKControlRig::StaticClass()
-			|| FControlRigAssetStrongReference{TSubclassOf<UControlRig>(RigClass)}.GetSupportedEvents().Contains(FRigUnit_InverseExecution::EventName);
-	}
-
-	/**
-	 * A rig fits a mesh when it has most of the mesh's bones, by name. This is the direction that matters: a full body rig often has
-	 * extra bones of its own that the mesh lacks (the Mannequin rig has 346 against the mesh's 89), so the rig's bones missing from
-	 * the mesh say nothing. Rigs and meshes from different packs but the same skeleton layout still fit.
-	 */
-	bool RigFitsMesh(const UControlRig& ControlRig, const USkeletalMesh& Mesh, FText& OutWhyNot)
-	{
-		constexpr int32 MinCoveragePercent = 60;
-
-		if (Cast<UFKControlRig>(&ControlRig))
-		{
-			return true; // builds itself from whatever skeleton it is bound to
-		}
-
-		const URigHierarchy* Hierarchy = ControlRig.GetHierarchy();
-		if (!Hierarchy)
-		{
-			return true;
-		}
-
-		TSet<FName> RigBones;
-		for (const FRigBoneElement* Bone : Hierarchy->GetBones())
-		{
-			RigBones.Add(Bone->GetFName());
-		}
-
-		const FReferenceSkeleton& RefSkeleton = Mesh.GetRefSkeleton();
-		const int32 MeshBoneCount = RefSkeleton.GetNum();
-		if (RigBones.IsEmpty() || MeshBoneCount == 0)
-		{
-			return true; // a rig without bones (controls only) has nothing to compare
-		}
-
-		int32 Covered = 0;
-		FName FirstMissing;
-		for (int32 BoneIndex = 0; BoneIndex < MeshBoneCount; ++BoneIndex)
-		{
-			const FName BoneName = RefSkeleton.GetBoneName(BoneIndex);
-			if (RigBones.Contains(BoneName))
-			{
-				++Covered;
-			}
-			else if (FirstMissing.IsNone())
-			{
-				FirstMissing = BoneName;
-			}
-		}
-
-		if (Covered * 100 >= MeshBoneCount * MinCoveragePercent)
-		{
-			return true;
-		}
-
-		OutWhyNot = FText::Format(
-			LOCTEXT("RigDoesNotFit", "It was made for another skeleton: it has only {0} of the {1} bones in {2} (for example {3} is missing)."),
-			Covered, MeshBoneCount, FText::FromString(Mesh.GetName()), FText::FromName(FirstMissing));
-		return false;
-	}
+	const ASkeletalMeshActor* Character = Cast<ASkeletalMeshActor>(PreviewCharacter.Get());
+	return Character ? Character->GetSkeletalMeshComponent() : nullptr;
 }
 
-void FAnimBenchToolkit::AddControlRigTrack()
+FText FAnimBenchToolkit::GetViewportMessage() const
+{
+	if (PreviewCharacter.IsValid() || !Sequence)
+	{
+		return FText::GetEmpty();
+	}
+	if (Sequence->PreviewMesh.IsNull())
+	{
+		return LOCTEXT("NoMesh", "No character yet.\nPick a Preview Mesh in the Details panel to start.");
+	}
+	return FText::Format(LOCTEXT("MeshMissing", "The Preview Mesh could not be loaded:\n{0}\nPick another one in the Details panel."),
+		FText::FromString(Sequence->PreviewMesh.ToString()));
+}
+
+//------------------------------------------------------------------------------------------------
+// Control Rig track
+//------------------------------------------------------------------------------------------------
+
+void FAnimBenchToolkit::AddControlRigTrack(bool bAskIfRigDoesNotFit, bool bSkipFitCheck)
 {
 	using namespace AnimBenchToolkitPrivate;
 
-	AActor* Character = PreviewCharacter.Get();
-	USkeletalMeshComponent* MeshComponent = Character ? Cast<ASkeletalMeshActor>(Character)->GetSkeletalMeshComponent() : nullptr;
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
 	if (!MeshComponent || !Sequence->GetMovieScene())
 	{
 		return;
 	}
 
-	UClass* const FKClass = UFKControlRig::StaticClass();
-	UClass* RigClass = Sequence->ControlRigClass.LoadSynchronous();
-	if (!RigClass)
+	if (Sequence->ControlRig.IsValid())
 	{
-		RigClass = FKClass;
-	}
+		// Forced: without it nothing is loaded while the editor is busy loading in the background (it returns nothing instead).
+		const FControlRigAssetStrongReference Rig = Sequence->ControlRig.LoadStrongReference(/*bForceLoad*/ true);
+		const FText RigName = AnimBenchRigs::GetRigDisplayName(Sequence->ControlRig);
+		const FText MeshName = FText::FromString(GetNameSafe(MeshComponent->GetSkeletalMeshAsset()));
 
-	bool bBuilt = false;
-	if (RigClass != FKClass)
-	{
 		FText WhyNot;
-		if (!SupportsBackwardsSolve(RigClass))
+		ERigBuildResult Result = ERigBuildResult::Failed;
+		bool bUserChoseFK = false;
+		if (!Rig.IsValid())
+		{
+			WhyNot = FText::Format(LOCTEXT("RigNotLoaded", "{0} could not be loaded."), FText::FromString(Sequence->ControlRig.ToSoftObjectPath().ToString()));
+		}
+		else if (Rig.IsRigModule())
+		{
+			WhyNot = LOCTEXT("RigModule", "It is a rig module (a part for building modular rigs), not a rig to pose with.");
+		}
+		else if (!SupportsBackwardsSolve(Rig))
 		{
 			WhyNot = LOCTEXT("NoBackwardsSolve", "It has no Backwards Solve event, so it cannot be used as a layer.");
 		}
 		else
 		{
-			bBuilt = BuildRigTrack(RigClass, *MeshComponent, WhyNot);
-		}
-
-		if (!bBuilt)
-		{
-			// The rig cannot be used here. The FK rig works on any skeleton, so use that and say so.
-			FString RigName = RigClass->GetName();
-			RigName.RemoveFromEnd(TEXT("_C"));
-			const FText Message = FText::Format(
-				LOCTEXT("RigFallback", "{0} cannot be used for {1}. {2} The basic FK rig is used instead."),
-				FText::FromString(RigName), FText::FromString(GetNameSafe(MeshComponent->GetSkeletalMeshAsset())), WhyNot);
-			UE_LOG(LogAnimBench, Warning, TEXT("%s"), *Message.ToString());
-			ShowToast(Message, false);
-
-			Sequence->Modify();
-			Sequence->ControlRigClass = nullptr;
-			if (DetailsView.IsValid())
+			Result = BuildRigTrack(Rig, *MeshComponent, /*bCheckFit*/ !bSkipFitCheck, WhyNot);
+			if (Result == ERigBuildResult::DoesNotFit && bAskIfRigDoesNotFit)
 			{
-				DetailsView->ForceRefresh();
+				const FText Question = FText::Format(
+					LOCTEXT("UseRigAnyway", "{0} may not fit {1}. {2}\n\nUse it anyway? Its controls for bones the mesh does not have will do nothing.\n\nChoose No to use the basic FK rig, which works on any skeleton."),
+					RigName, MeshName, WhyNot);
+				if (FMessageDialog::Open(EAppMsgType::YesNo, Question, LOCTEXT("UseRigAnywayTitle", "Control Rig does not fit")) == EAppReturnType::Yes)
+				{
+					Result = BuildRigTrack(Rig, *MeshComponent, /*bCheckFit*/ false, WhyNot);
+				}
+				else
+				{
+					bUserChoseFK = true;
+				}
 			}
 		}
+
+		if (Result == ERigBuildResult::Built)
+		{
+			return;
+		}
+
+		if (!bUserChoseFK)
+		{
+			// The rig cannot be used here. The FK rig works on any skeleton, so use that and say so.
+			const FText Message = FText::Format(LOCTEXT("RigFallback", "{0} cannot be used for {1}. {2} The basic FK rig is used instead."), RigName, MeshName, WhyNot);
+			UE_LOG(LogAnimBench, Warning, TEXT("%s"), *Message.ToString());
+			ShowToast(Message, false);
+		}
+
+		// Empty means the FK rig, so the Details panel shows what is really used.
+		Sequence->Modify();
+		Sequence->ControlRig = FControlRigAssetSoftReference();
 	}
 
-	if (!bBuilt)
-	{
-		FText Ignored;
-		BuildRigTrack(FKClass, *MeshComponent, Ignored);
-	}
+	FText Ignored;
+	BuildRigTrack(FControlRigAssetStrongReference(TSubclassOf<UControlRig>(UFKControlRig::StaticClass())), *MeshComponent, /*bCheckFit*/ false, Ignored);
 }
 
-bool FAnimBenchToolkit::BuildRigTrack(UClass* RigClass, USkeletalMeshComponent& MeshComponent, FText& OutWhyNot)
+FAnimBenchToolkit::ERigBuildResult FAnimBenchToolkit::BuildRigTrack(const FControlRigAssetStrongReference& Rig, USkeletalMeshComponent& MeshComponent, bool bCheckFit, FText& OutWhyNot)
 {
 	using namespace AnimBenchToolkitPrivate;
 
@@ -451,19 +511,16 @@ bool FAnimBenchToolkit::BuildRigTrack(UClass* RigClass, USkeletalMeshComponent& 
 	if (!Track)
 	{
 		OutWhyNot = LOCTEXT("RigTrackFailed", "The track could not be created.");
-		return false;
+		return ERigBuildResult::Failed;
 	}
 
-	FString RigName = RigClass->GetName();
-	RigName.RemoveFromEnd(TEXT("_C"));
-
-	const FControlRigAssetStrongReference Source{TSubclassOf<UControlRig>(RigClass)};
-	UControlRig* ControlRig = Source.CreateInstance(Track, FName(*RigName), RF_Transactional);
+	const FString RigName = GetRigName(Rig);
+	UControlRig* ControlRig = Rig.CreateInstance(Track, FName(*RigName), RF_Transactional);
 	if (!ControlRig)
 	{
 		MovieScene->RemoveTrack(*Track);
 		OutWhyNot = LOCTEXT("RigInstanceFailed", "The rig could not be created.");
-		return false;
+		return ERigBuildResult::Failed;
 	}
 
 	ControlRig->Modify();
@@ -483,11 +540,11 @@ bool FAnimBenchToolkit::BuildRigTrack(UClass* RigClass, USkeletalMeshComponent& 
 	ControlRig->Initialize();
 	ControlRig->Evaluate_AnyThread();
 
-	if (Mesh && !RigFitsMesh(*ControlRig, *Mesh, OutWhyNot))
+	if (bCheckFit && Mesh && !RigFitsMesh(*ControlRig, *Mesh, OutWhyNot))
 	{
 		ControlRig->GetObjectBinding()->UnbindFromObject();
 		MovieScene->RemoveTrack(*Track);
-		return false;
+		return ERigBuildResult::DoesNotFit;
 	}
 
 	Track->Modify();
@@ -503,7 +560,7 @@ bool FAnimBenchToolkit::BuildRigTrack(UClass* RigClass, USkeletalMeshComponent& 
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 	Sequencer->ObjectImplicitlyAdded(ControlRig);
 	Sequence->MarkPackageDirty();
-	return true;
+	return ERigBuildResult::Built;
 }
 
 void FAnimBenchToolkit::RemoveRigTracks()
@@ -529,13 +586,18 @@ void FAnimBenchToolkit::RemoveRigTracks()
 	Sequence->RigSkeleton = nullptr;
 }
 
-void FAnimBenchToolkit::RebuildRigTrack()
+void FAnimBenchToolkit::RebuildRigTrack(bool bAskIfRigDoesNotFit, bool bSkipFitCheck)
 {
 	RemoveRigTracks();
 	Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
-	AddControlRigTrack();
+	AddControlRigTrack(bAskIfRigDoesNotFit, bSkipFitCheck);
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	ActivateControlRigEditMode();
+}
+
+bool FAnimBenchToolkit::HasRigTrack() const
+{
+	return !Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId).IsEmpty();
 }
 
 bool FAnimBenchToolkit::RigTrackHasKeys() const
@@ -553,14 +615,18 @@ bool FAnimBenchToolkit::RigTrackHasKeys() const
 	return false;
 }
 
-UClass* FAnimBenchToolkit::GetCurrentRigClass() const
+FControlRigAssetSoftReference FAnimBenchToolkit::GetCurrentRig() const
 {
 	for (const UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
 	{
 		const UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig();
-		return (ControlRig && !Cast<UFKControlRig>(ControlRig)) ? ControlRig->GetClass() : nullptr;
+		if (ControlRig && !Cast<UFKControlRig>(ControlRig))
+		{
+			return FControlRigAssetSoftReference(ControlRig->GetAssetReference().Get());
+		}
+		return FControlRigAssetSoftReference();
 	}
-	return nullptr;
+	return FControlRigAssetSoftReference();
 }
 
 void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrack* Track)
@@ -573,8 +639,8 @@ void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrac
 		return;
 	}
 
-	AActor* Character = PreviewCharacter.Get();
-	USkeletalMesh* Mesh = Character ? Cast<ASkeletalMeshActor>(Character)->GetSkeletalMeshComponent()->GetSkeletalMeshAsset() : nullptr;
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
 	const USkeleton* RecordedSkeleton = Sequence->RigSkeleton.LoadSynchronous();
 	const bool bFits = !RecordedSkeleton || !Mesh || RecordedSkeleton == Mesh->GetSkeleton();
 	const bool bLayered = IsLayeredRig(ControlRig);
@@ -603,24 +669,67 @@ void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrac
 	ShowToast(Message, false);
 }
 
-bool FAnimBenchToolkit::ChangePreviewMesh(USkeletalMesh* NewMesh, bool bAskBeforeDiscardingKeys)
+TArray<UMovieSceneSection*> FAnimBenchToolkit::FindAnimationClipsNotFor(const USkeleton* Skeleton) const
+{
+	TArray<UMovieSceneSection*> Clips;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), Sequence->CharacterBindingId))
+	{
+		for (UMovieSceneSection* Section : Track->GetAllSections())
+		{
+			const UMovieSceneSkeletalAnimationSection* Clip = Cast<UMovieSceneSkeletalAnimationSection>(Section);
+			const UAnimSequenceBase* Animation = Clip ? Clip->Params.Animation.Get() : nullptr;
+			if (!Animation)
+			{
+				continue;
+			}
+			const USkeleton* AnimSkeleton = Animation->GetSkeleton();
+			const bool bPlays = Skeleton && AnimSkeleton && (AnimSkeleton == Skeleton || Skeleton->IsCompatibleForEditor(AnimSkeleton));
+			if (!bPlays)
+			{
+				Clips.Add(Section);
+			}
+		}
+	}
+	return Clips;
+}
+
+void FAnimBenchToolkit::RemoveAnimationClips(const TArray<UMovieSceneSection*>& Clips)
+{
+	UMovieScene* MovieScene = Sequence->GetMovieScene();
+	for (UMovieSceneSection* Clip : Clips)
+	{
+		UMovieSceneTrack* Track = Clip ? Clip->GetTypedOuter<UMovieSceneTrack>() : nullptr;
+		if (!Track)
+		{
+			continue;
+		}
+		Track->Modify();
+		Track->RemoveSection(*Clip);
+		if (Track->GetAllSections().IsEmpty())
+		{
+			MovieScene->RemoveTrack(*Track);
+		}
+	}
+}
+
+bool FAnimBenchToolkit::ChangePreviewMesh(USkeletalMesh* NewMesh, bool bInteractive)
 {
 	if (!NewMesh)
 	{
 		return false;
 	}
 
-	AActor* Character = PreviewCharacter.Get();
-	if (!Character)
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	if (!MeshComponent)
 	{
 		// No character yet (a new asset without a mesh): build the whole thing.
+		const FScopedTransaction Transaction(LOCTEXT("SetMeshTransaction", "Set Preview Mesh"));
 		Sequence->Modify();
 		Sequence->PreviewMesh = NewMesh;
 		SetupCharacter();
 		return PreviewCharacter.IsValid();
 	}
 
-	USkeletalMeshComponent* MeshComponent = Cast<ASkeletalMeshActor>(Character)->GetSkeletalMeshComponent();
 	const USkeletalMesh* OldMesh = MeshComponent->GetSkeletalMeshAsset();
 	if (OldMesh == NewMesh)
 	{
@@ -628,49 +737,195 @@ bool FAnimBenchToolkit::ChangePreviewMesh(USkeletalMesh* NewMesh, bool bAskBefor
 	}
 
 	const bool bSameSkeleton = OldMesh && OldMesh->GetSkeleton() == NewMesh->GetSkeleton();
-	if (!bSameSkeleton && bAskBeforeDiscardingKeys && RigTrackHasKeys())
+	const TArray<UMovieSceneSection*> OldClips = bSameSkeleton ? TArray<UMovieSceneSection*>() : FindAnimationClipsNotFor(NewMesh->GetSkeleton());
+
+	if (!bSameSkeleton && bInteractive)
 	{
-		const FText Question = FText::Format(
-			LOCTEXT("ChangeSkeletonQuestion", "{0} uses a different skeleton, so the current Control Rig and its keys cannot be used on it. Switching removes the Control Rig track and its keys. Switch anyway?"),
-			FText::FromString(NewMesh->GetName()));
-		if (FMessageDialog::Open(EAppMsgType::YesNo, Question, LOCTEXT("ChangeSkeletonTitle", "Change character")) != EAppReturnType::Yes)
+		TArray<FText> Lost;
+		if (RigTrackHasKeys())
 		{
-			return false;
+			Lost.Add(LOCTEXT("LostRigKeys", "the keys on the Control Rig track"));
+		}
+		if (!OldClips.IsEmpty())
+		{
+			Lost.Add(FText::Format(LOCTEXT("LostClips", "{0} {0}|plural(one=animation clip,other=animation clips) made for the old skeleton"), OldClips.Num()));
+		}
+		if (!Lost.IsEmpty())
+		{
+			const FText Question = FText::Format(
+				LOCTEXT("ChangeSkeletonQuestion", "{0} uses a different skeleton. The Control Rig track is rebuilt for it, so this is removed: {1}.\n\nYou can undo this. Switch anyway?"),
+				FText::FromString(NewMesh->GetName()), FText::Join(LOCTEXT("And", " and "), Lost));
+			if (FMessageDialog::Open(EAppMsgType::YesNo, Question, LOCTEXT("ChangeSkeletonTitle", "Change character")) != EAppReturnType::Yes)
+			{
+				return false;
+			}
 		}
 	}
 
+	const FScopedTransaction Transaction(LOCTEXT("ChangeMeshTransaction", "Change Preview Mesh"));
 	Sequence->Modify();
 	Sequence->PreviewMesh = NewMesh;
 	MeshComponent->SetSkeletalMeshAsset(NewMesh);
 
 	if (!bSameSkeleton)
 	{
-		RebuildRigTrack();
+		RemoveAnimationClips(OldClips);
+		RebuildRigTrack(/*bAskIfRigDoesNotFit*/ bInteractive);
 	}
 	FrameCharacter();
 	return true;
 }
 
-bool FAnimBenchToolkit::ChangeControlRigClass(bool bAskBeforeDiscardingKeys)
+bool FAnimBenchToolkit::ChangeControlRig(const FControlRigAssetSoftReference& NewRig, bool bInteractive, bool bUseEvenIfItDoesNotFit)
 {
 	if (!PreviewCharacter.IsValid())
 	{
+		// No character yet: remember the rig; it is built with the character.
+		const FScopedTransaction Transaction(LOCTEXT("SetRigTransaction", "Set Control Rig"));
+		Sequence->Modify();
+		Sequence->ControlRig = NewRig;
 		SetupCharacter();
-		return PreviewCharacter.IsValid();
+		return true;
 	}
 
-	if (bAskBeforeDiscardingKeys && RigTrackHasKeys())
+	if (HasRigTrack() && NewRig == GetCurrentRig())
 	{
-		const FText Question = LOCTEXT("ChangeRigQuestion", "A different Control Rig replaces the current Control Rig track, and its keys are removed. Switch anyway?");
+		return true;
+	}
+
+	if (bInteractive && RigTrackHasKeys())
+	{
+		const FText Question = LOCTEXT("ChangeRigQuestion", "A different Control Rig replaces the current Control Rig track, and its keys are removed.\n\nYou can undo this. Switch anyway?");
 		if (FMessageDialog::Open(EAppMsgType::YesNo, Question, LOCTEXT("ChangeRigTitle", "Change Control Rig")) != EAppReturnType::Yes)
 		{
 			return false;
 		}
 	}
 
-	RebuildRigTrack();
+	const FScopedTransaction Transaction(LOCTEXT("ChangeRigTransaction", "Change Control Rig"));
+	Sequence->Modify();
+	Sequence->ControlRig = NewRig;
+	RebuildRigTrack(/*bAskIfRigDoesNotFit*/ bInteractive, /*bSkipFitCheck*/ bUseEvenIfItDoesNotFit);
 	return true;
 }
+
+//------------------------------------------------------------------------------------------------
+// Undo
+//------------------------------------------------------------------------------------------------
+
+bool FAnimBenchToolkit::MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const
+{
+	const UPackage* Package = Sequence ? Sequence->GetOutermost() : nullptr;
+	for (const TPair<UObject*, FTransactionObjectEvent>& Entry : TransactionObjectContexts)
+	{
+		if (Entry.Key && Entry.Key->GetOutermost() == Package)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void FAnimBenchToolkit::PostUndo(bool bSuccess)
+{
+	SyncCharacterWithAsset();
+}
+
+void FAnimBenchToolkit::PostRedo(bool bSuccess)
+{
+	SyncCharacterWithAsset();
+}
+
+void FAnimBenchToolkit::SyncCharacterWithAsset()
+{
+	if (!Sequence || !Sequencer.IsValid())
+	{
+		return;
+	}
+
+	FControlRigEditMode* EditMode = static_cast<FControlRigEditMode*>(GetEditorModeManager().GetActiveMode(FControlRigEditMode::ModeName));
+	USkeletalMesh* Mesh = Sequence->PreviewMesh.LoadSynchronous();
+
+	// The preview character is not part of the asset, so undo does not touch it. Match it to the asset.
+	if (!Mesh)
+	{
+		// Back to before there was a character.
+		if (EditMode)
+		{
+			for (UControlRig* ControlRig : EditMode->GetControlRigsArray(false))
+			{
+				EditMode->RemoveControlRig(ControlRig);
+			}
+		}
+		if (AActor* Character = PreviewCharacter.Get())
+		{
+			Sequence->SetPreviewCharacter(nullptr);
+			Character->Destroy();
+		}
+		PreviewCharacter.Reset();
+		Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
+		return;
+	}
+
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	if (!MeshComponent)
+	{
+		SetupCharacter();
+		return;
+	}
+	if (MeshComponent->GetSkeletalMeshAsset() != Mesh)
+	{
+		MeshComponent->SetSkeletalMeshAsset(Mesh);
+	}
+
+	TArray<UControlRig*> TrackRigs;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	{
+		if (UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig())
+		{
+			TrackRigs.Add(ControlRig);
+		}
+	}
+
+	// A rig whose track was undone away stops driving the character; a rig whose track came back is bound to it again.
+	if (EditMode)
+	{
+		for (UControlRig* ControlRig : EditMode->GetControlRigsArray(false))
+		{
+			if (!TrackRigs.Contains(ControlRig))
+			{
+				EditMode->RemoveControlRig(ControlRig);
+				if (ControlRig->GetObjectBinding().IsValid())
+				{
+					ControlRig->GetObjectBinding()->UnbindFromObject();
+				}
+			}
+		}
+	}
+	for (UControlRig* ControlRig : TrackRigs)
+	{
+		if (!ControlRig->GetObjectBinding().IsValid())
+		{
+			ControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
+		}
+		if (ControlRig->GetObjectBinding()->GetBoundObject() != MeshComponent)
+		{
+			ControlRig->GetObjectBinding()->BindToObject(MeshComponent);
+			ControlRig->GetDataSourceRegistry()->RegisterDataSource(UControlRig::OwnerComponent, MeshComponent);
+			ControlRig->Initialize();
+		}
+	}
+
+	Sequence->SetPreviewCharacter(PreviewCharacter.Get());
+	Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	ActivateControlRigEditMode();
+}
+
+//------------------------------------------------------------------------------------------------
+// Edit mode, camera
+//------------------------------------------------------------------------------------------------
 
 void FAnimBenchToolkit::ActivateControlRigEditMode()
 {
@@ -714,34 +969,6 @@ void FAnimBenchToolkit::FrameCharacter()
 	}
 }
 
-void FAnimBenchToolkit::OnDetailsPropertyChanged(const FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
-
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, PreviewMesh))
-	{
-		AActor* Character = PreviewCharacter.Get();
-		USkeletalMesh* OldMesh = Character ? Cast<ASkeletalMeshActor>(Character)->GetSkeletalMeshComponent()->GetSkeletalMeshAsset() : nullptr;
-
-		USkeletalMesh* NewMesh = Sequence->PreviewMesh.LoadSynchronous();
-		if (!NewMesh || !ChangePreviewMesh(NewMesh, /*bAskBeforeDiscardingKeys*/ true))
-		{
-			// Cleared, or the user said no: put the old mesh back.
-			Sequence->PreviewMesh = OldMesh;
-			DetailsView->ForceRefresh();
-		}
-	}
-	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, ControlRigClass))
-	{
-		UClass* const PreviousRigClass = GetCurrentRigClass();
-		if (!ChangeControlRigClass(/*bAskBeforeDiscardingKeys*/ true))
-		{
-			Sequence->ControlRigClass = PreviousRigClass;
-			DetailsView->ForceRefresh();
-		}
-	}
-}
-
 UObject* FAnimBenchToolkit::GetPlaybackContext() const
 {
 	return PreviewScene.IsValid() ? PreviewScene->GetWorld() : nullptr;
@@ -753,8 +980,7 @@ UObject* FAnimBenchToolkit::GetPlaybackContext() const
 
 bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutError)
 {
-	AActor* Character = PreviewCharacter.Get();
-	USkeletalMeshComponent* MeshComponent = Character ? Cast<ASkeletalMeshActor>(Character)->GetSkeletalMeshComponent() : nullptr;
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
 	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
 	if (!Target || !Sequencer.IsValid() || !Mesh)
 	{
@@ -801,8 +1027,8 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 
 void FAnimBenchToolkit::Export()
 {
-	AActor* Character = PreviewCharacter.Get();
-	USkeletalMesh* Mesh = Character ? Cast<ASkeletalMeshActor>(Character)->GetSkeletalMeshComponent()->GetSkeletalMeshAsset() : nullptr;
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
 	if (!Mesh || !Mesh->GetSkeleton())
 	{
 		AnimBenchToolkitPrivate::ShowToast(LOCTEXT("ExportNoMesh", "There is no character to export. Set a Preview Mesh first."), false);
@@ -963,7 +1189,8 @@ TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_Viewport(const FSpawnTabArgs& A
 {
 	ViewportWidget = SNew(SAnimBenchViewport)
 		.ModeTools(&GetEditorModeManager())
-		.PreviewScene(PreviewScene);
+		.PreviewScene(PreviewScene)
+		.Message_Raw(this, &FAnimBenchToolkit::GetViewportMessage);
 
 	return SNew(SDockTab)
 		.Label(LOCTEXT("ViewportTabLabel", "Viewport"))
@@ -1003,11 +1230,6 @@ TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_Timeline(const FSpawnTabArgs& A
 
 void FAnimBenchToolkit::OnClose()
 {
-	if (DetailsView.IsValid())
-	{
-		DetailsView->OnFinishedChangingProperties().RemoveAll(this);
-	}
-
 	// Stop Sequencer first: it holds the Control Rig and the character.
 	if (Sequencer.IsValid())
 	{
