@@ -1,6 +1,6 @@
 # AnimBench User Manual
 
-Version 0.1.0 · Unreal Engine 5.8 · Windows
+Version 1.0.0 · Unreal Engine 5.8 · Windows
 
 AnimBench lets you pose and animate characters inside the Unreal Editor and save the result as an ordinary Animation Sequence. You work in a dedicated tab with your character, its Control Rig and a Sequencer timeline. No level, no Level Sequence and no actors in your map are involved.
 

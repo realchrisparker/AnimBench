@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
 	"Version": 1,
-	"VersionName": "0.1.0",
+	"VersionName": "1.0.0",
 	"EngineVersion": "5.8.0",
 	"FriendlyName": "AnimBench",
 	"Description": "Author and edit character animation inside the Unreal Editor. A dedicated asset and editor tab that uses Sequencer as its timeline, with no level required, and exports to an AnimSequence.",
