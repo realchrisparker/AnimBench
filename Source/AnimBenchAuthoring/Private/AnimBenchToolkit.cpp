@@ -37,6 +37,7 @@
 #include "Exporters/AnimSeqExportOption.h"
 #include "Factories/AnimMontageFactory.h"
 #include "Factories/AnimSequenceFactory.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "IAssetTools.h"
@@ -1710,6 +1711,13 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("FrameCharacterTooltip", "Point the camera at the character."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"));
 
+			ToolbarBuilder.AddComboButton(
+				FUIAction(),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeBaseAnimationMenu),
+				LOCTEXT("BaseAnimation", "Base Animation"),
+				LOCTEXT("BaseAnimationTooltip", "Pick an animation to build on. It goes under the Control Rig at frame 0, replacing the animation clips that are there, and the playback range is set to its length."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.AnimSequence"));
+
 			ToolbarBuilder.AddToolBarButton(
 				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::Export)),
 				NAME_None,
@@ -1718,6 +1726,123 @@ void FAnimBenchToolkit::ExtendToolbar()
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"));
 		}));
 	AddToolbarExtender(Extender);
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
+	MenuBuilder.BeginSection("BaseAnimation", LOCTEXT("BaseAnimationSection", "Build on an animation"));
+
+	if (Sequence->PreviewMesh.IsNull())
+	{
+		MenuBuilder.AddWidget(SNew(STextBlock).Text(LOCTEXT("BaseAnimationNoMesh", "Pick a Preview Mesh first.")), FText::GetEmpty());
+	}
+	else
+	{
+		const auto OnPicked = [this](const FAssetData& Asset)
+		{
+			FSlateApplication::Get().DismissAllMenus();
+			FText Error;
+			if (!SetBaseAnimation(Cast<UAnimSequenceBase>(Asset.GetAsset()), Error))
+			{
+				FNotificationInfo Info(Error);
+				Info.ExpireDuration = 6.f;
+				FSlateNotificationManager::Get().AddNotification(Info);
+			}
+		};
+
+		FAssetPickerConfig Config;
+		Config.OnAssetSelected = FOnAssetSelected::CreateSPLambda(this, OnPicked);
+		Config.OnAssetEnterPressed = FOnAssetEnterPressed::CreateSPLambda(this, [OnPicked](const TArray<FAssetData>& Assets)
+		{
+			if (!Assets.IsEmpty())
+			{
+				OnPicked(Assets[0]);
+			}
+		});
+		Config.OnShouldFilterAsset = FOnShouldFilterAsset::CreateSPLambda(this, [this](const FAssetData& Asset)
+		{
+			return !Sequence->CanUseAsBaseAnimation(Asset);
+		});
+		Config.Filter.ClassPaths.Add(UAnimSequenceBase::StaticClass()->GetClassPathName());
+		Config.Filter.bRecursiveClasses = true;
+		Config.bAllowNullSelection = false;
+		Config.bAddFilterUI = true;
+		Config.bShowTypeInColumnView = false;
+		Config.InitialAssetViewType = EAssetViewType::List;
+		Config.SaveSettingsName = TEXT("AnimBenchBaseAnimationPicker");
+		Config.bFocusSearchBoxWhenOpened = true;
+
+		const USequencerSettings* Settings = Sequencer.IsValid() ? Sequencer->GetSequencerSettings() : nullptr;
+		FContentBrowserModule& ContentBrowser = FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
+		MenuBuilder.AddWidget(
+			SNew(SBox)
+			.WidthOverride(Settings ? Settings->GetAssetBrowserWidth() : 500.f)
+			.HeightOverride(Settings ? Settings->GetAssetBrowserHeight() : 400.f)
+			[
+				ContentBrowser.Get().CreateAssetPicker(Config)
+			],
+			FText::GetEmpty(), /*bNoIndent*/ true);
+	}
+	MenuBuilder.EndSection();
+
+	const UMovieSceneSkeletalAnimationTrack* Track = Sequence->GetMovieScene()->FindTrack<UMovieSceneSkeletalAnimationTrack>(Sequence->CharacterBindingId);
+	if (Track && !Track->GetAllSections().IsEmpty())
+	{
+		MenuBuilder.AddSeparator();
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("RemoveClips", "Remove Animation Clips"),
+			LOCTEXT("RemoveClipsTooltip", "Remove every animation clip under the Control Rig. The keys on the rig stay."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Delete"),
+			FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::RemoveAllAnimationClips)));
+	}
+	return MenuBuilder.MakeWidget();
+}
+
+void FAnimBenchToolkit::RemoveAllAnimationClips()
+{
+	TArray<UMovieSceneSection*> Clips;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), Sequence->CharacterBindingId))
+	{
+		Clips.Append(Track->GetAllSections());
+	}
+	if (Clips.IsEmpty())
+	{
+		return;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("RemoveClipsTransaction", "Remove Animation Clips"));
+	Sequence->GetMovieScene()->Modify();
+	RemoveAnimationClips(Clips);
+	if (Sequencer.IsValid())
+	{
+		// Sequencer only puts the pose underneath back when it deletes a track itself, so do it here (as after an undo).
+		Sequencer->RestorePreAnimatedState();
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
+	}
+}
+
+bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError)
+{
+	const FScopedTransaction Transaction(LOCTEXT("SetBaseAnimation", "Set Base Animation"));
+	UMovieSceneSection* Clip = Sequence->SetBaseAnimation(Animation, OutError);
+	if (!Clip)
+	{
+		return false;
+	}
+
+	if (Sequencer.IsValid())
+	{
+		Sequencer->RestorePreAnimatedState();
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+		const UMovieScene* MovieScene = Sequence->GetMovieScene();
+		Sequencer->SetViewRange(TRange<double>(MovieScene->GetEditorData().ViewStart, MovieScene->GetEditorData().ViewEnd), EViewRangeInterpolation::Immediate);
+		Sequencer->SetLocalTime(FFrameTime(0), ESnapTimeMode::STM_None);
+		Sequencer->EmptySelection();
+		Sequencer->SelectSection(Clip);
+		Sequencer->ThrobSectionSelection();
+	}
+	return true;
 }
 
 //------------------------------------------------------------------------------------------------

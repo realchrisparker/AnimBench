@@ -61,9 +61,10 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 - **Details:** the Preview Mesh and the Control Rig.
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
-The toolbar has two AnimBench buttons:
+The toolbar has three AnimBench buttons:
 
 - **Frame Character** points the camera at the character.
+- **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
 - **Export** bakes the animation into an Animation Sequence asset.
 
 ## 5. Choosing the character and the Control Rig
@@ -133,11 +134,14 @@ A left drag without Alt is a box select, not a camera move, as in Epic's Control
 
 The Control Rig is always a **layer**. Its keys are added on top of whatever plays underneath, so you can adjust an existing animation without rebuilding it:
 
-1. In the timeline, click **+** (Add) on the character's row and add an **Animation** track.
-2. Pick the Animation Sequence to build on. It must be made for the same skeleton (or a compatible one).
-3. Pose the character with the Control Rig. Your keys offset the animation underneath. With no keys, the animation plays as it is, apart from what the rig itself does: some rigs nudge a few bones even without keys (the UE5 Mannequin's `CR_Mannequin_Body` moves the calves and feet slightly, exactly as it does in Epic's own Level Sequences). The Basic FK rig changes nothing.
+1. Click **Base Animation** in the toolbar.
+2. Pick the animation to build on. The list shows only animations made for the Preview Mesh's skeleton (or a compatible one); type in the search box to narrow it down.
+3. The animation is placed under the Control Rig at frame 0, and the playback range (what Export bakes) is set to its length. It replaces the animation clips that were there. Undo puts them back.
+4. Pose the character with the Control Rig. Your keys offset the animation underneath. With no keys, the animation plays as it is, apart from what the rig itself does: some rigs nudge a few bones even without keys (the UE5 Mannequin's `CR_Mannequin_Body` moves the calves and feet slightly, exactly as it does in Epic's own Level Sequences). The Basic FK rig changes nothing.
 
-You can stack several animation clips on the Animation track, trim them and blend them as in Sequencer.
+**Base Animation > Remove Animation Clips** takes every clip away again; the keys on the rig stay.
+
+To stack several animation clips, click **+** on the character's **Animation** track (or add the track from the character's **+** (Add) button) and pick more. Trim and blend them as in Sequencer. Clips added this way do not change the playback range: set it yourself.
 
 > Note: Epic's own "Anim Layers" panel is tied to Level Sequences and is not used here. The layering above is AnimBench's own.
 
@@ -228,6 +232,7 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_preview_mesh(sequence, mesh)` | Sets the Preview Mesh, the same as the Details panel, without asking questions. Undoable. |
 | `set_control_rig(sequence, rig, use_even_if_it_does_not_fit=False)` | Sets the Control Rig: a Control Rig Blueprint, its class, or a Control Rig asset. `None` means the Basic FK rig. A rig that does not fit is replaced by the FK rig unless `use_even_if_it_does_not_fit` is `True`. |
 | `set_show_helper_controls(sequence, show)` | Shows or hides the Basic FK rig's helper controls, the same as the Show Helper Controls checkbox. Undoable. |
+| `set_base_animation(sequence, animation)` | Same as the Base Animation button: the animation becomes the only clip under the rig, at frame 0, and the playback range is set to its length. The asset must have been opened in its AnimBench tab once. Undoable. |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
 | `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |

@@ -8,6 +8,7 @@
 
 class UAnimBenchSequence;
 class UAnimSequence;
+class UAnimSequenceBase;
 class USkeletalMesh;
 
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
@@ -49,6 +50,15 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static bool SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow);
+
+	/**
+	 * Makes Animation the base the Control Rig layers on, the same as the Base Animation toolbar button; it can be undone. It becomes
+	 * the only clip on the character's Animation track, at frame 0, and the playback range is set to its length. The animation has to
+	 * be made for the Preview Mesh's skeleton (or a compatible one), and the asset must have been opened in its AnimBench tab at least
+	 * once. Returns false and logs why when it cannot be used.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
+	static bool SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation);
 
 	/** The Control Rig the sequence uses (a class or a Control Rig asset), or None for the basic FK rig. Loads it if needed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")

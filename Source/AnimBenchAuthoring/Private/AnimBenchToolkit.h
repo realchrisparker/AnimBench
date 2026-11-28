@@ -17,6 +17,7 @@ class SBox;
 class UAnimBenchSequence;
 class UAnimMontage;
 class UAnimSequence;
+class UAnimSequenceBase;
 class UControlRig;
 class UMovieSceneControlRigParameterTrack;
 class UMovieSceneSection;
@@ -72,6 +73,12 @@ public:
 	/** Shows or hides the basic FK rig's helper-bone controls (see UAnimBenchSettings::HelperBonePatterns), as one undoable step. */
 	void SetShowHelperControls(bool bShow);
 
+	/**
+	 * Makes Animation the base the Control Rig layers on (see UAnimBenchSequence::SetBaseAnimation), as one undoable step, and shows it:
+	 * the timeline frames the new playback range and the playhead goes to frame 0. Returns false with OutError when it cannot be used.
+	 */
+	bool SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError);
+
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 	virtual void PostUndo(bool bSuccess) override;
@@ -100,6 +107,10 @@ private:
 	TSharedRef<SDockTab> SpawnTab_Timeline(const FSpawnTabArgs& Args);
 
 	void ExtendToolbar();
+	/** The Base Animation toolbar menu: a picker of the animations that fit the character, and a way to remove the clips. */
+	TSharedRef<SWidget> MakeBaseAnimationMenu();
+	/** Every animation clip on the character, as one undoable step. */
+	void RemoveAllAnimationClips();
 	void CreateSequencer();
 	void CreateDetailsView();
 

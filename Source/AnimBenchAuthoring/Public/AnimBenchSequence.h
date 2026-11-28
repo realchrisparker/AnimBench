@@ -11,6 +11,9 @@
 
 class AActor;
 class UAnimSequence;
+class UAnimSequenceBase;
+class UMovieSceneSection;
+struct FAssetData;
 class UControlRig;
 class USkeletalMesh;
 class USkeleton;
@@ -132,6 +135,17 @@ public:
 	/** The montage slots of the Preview Mesh's skeleton, for the Montage Slot picker. */
 	UFUNCTION()
 	TArray<FString> GetMontageSlotOptions() const;
+
+	/**
+	 * Makes Animation the base the Control Rig layers on: it becomes the only clip on the character's Animation track, at frame 0 (the
+	 * clips that were there are removed), and the playback range is set to its length. Call it inside a transaction. Returns the new
+	 * clip, or null with OutError when the animation does not fit the Preview Mesh's skeleton or the character has not been set up yet
+	 * (the asset was never opened).
+	 */
+	UMovieSceneSection* SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError);
+
+	/** Whether Animation can be a base animation (an animation clip) for the Preview Mesh: same or compatible skeleton, not a Montage. */
+	bool CanUseAsBaseAnimation(const FAssetData& Animation) const;
 
 	/** Before ControlRig, only Control Rig Blueprints could be used. Moved to ControlRig on load. */
 	UPROPERTY()

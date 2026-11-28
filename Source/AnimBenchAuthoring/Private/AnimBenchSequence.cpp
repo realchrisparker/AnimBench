@@ -3,7 +3,10 @@
 #include "AnimBenchSequence.h"
 #include "AnimBenchTimingTracks.h"
 
+#include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
+#include "AssetRegistry/AssetData.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/Actor.h"
 #include "MovieScene.h"
@@ -71,6 +74,80 @@ TArray<FString> UAnimBenchSequence::GetMontageSlotOptions() const
 	}
 	Options.AddUnique(FAnimSlotGroup::DefaultSlotName.ToString());
 	return Options;
+}
+
+bool UAnimBenchSequence::CanUseAsBaseAnimation(const FAssetData& Animation) const
+{
+	const UClass* Class = Animation.GetClass();
+	if (!Class || !Class->IsChildOf(UAnimSequenceBase::StaticClass()) || Class->IsChildOf(UAnimMontage::StaticClass()))
+	{
+		return false;
+	}
+
+	// Mesh-space additive animations cannot play on their own (Sequencer's Animation track leaves them out too).
+	const FString AdditiveType = Animation.GetTagValueRef<FString>(GET_MEMBER_NAME_CHECKED(UAnimSequence, AdditiveAnimType));
+	if (!AdditiveType.IsEmpty() && StaticEnum<EAdditiveAnimationType>()->GetValueByName(*AdditiveType) == AAT_RotationOffsetMeshSpace)
+	{
+		return false;
+	}
+
+	const USkeletalMesh* Mesh = PreviewMesh.LoadSynchronous();
+	const USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
+	return Skeleton && Skeleton->IsCompatibleForEditor(Animation);
+}
+
+UMovieSceneSection* UAnimBenchSequence::SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError)
+{
+	if (!Animation)
+	{
+		OutError = NSLOCTEXT("AnimBenchSequence", "NoAnimation", "No animation was given.");
+		return nullptr;
+	}
+	if (!MovieScene || !CharacterBindingId.IsValid() || !MovieScene->FindBinding(CharacterBindingId))
+	{
+		OutError = NSLOCTEXT("AnimBenchSequence", "NoCharacter", "The character has not been set up yet: open the asset in its AnimBench tab once.");
+		return nullptr;
+	}
+	if (!CanUseAsBaseAnimation(FAssetData(Animation)))
+	{
+		OutError = FText::Format(NSLOCTEXT("AnimBenchSequence", "DoesNotFit", "{0} cannot be used: it is not made for the Preview Mesh's skeleton, or it is a Montage or a mesh-space additive animation."), FText::FromString(Animation->GetName()));
+		return nullptr;
+	}
+
+	Modify();
+	MovieScene->Modify();
+
+	UMovieSceneSkeletalAnimationTrack* Track = MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(CharacterBindingId);
+	if (!Track)
+	{
+		Track = MovieScene->AddTrack<UMovieSceneSkeletalAnimationTrack>(CharacterBindingId);
+	}
+	Track->Modify();
+	for (UMovieSceneSection* Old : TArray<UMovieSceneSection*>(Track->GetAllSections()))
+	{
+		Track->RemoveSection(*Old);
+	}
+
+	UMovieSceneSection* Clip = Track->AddNewAnimationOnRow(FFrameNumber(0), Animation, 0);
+	if (!Clip || !Clip->HasEndFrame())
+	{
+		OutError = NSLOCTEXT("AnimBenchSequence", "AddFailed", "The animation clip could not be added.");
+		return Clip;
+	}
+
+	// The playback range (what Export bakes) ends with the clip, on the nearest whole frame of the timeline.
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	const FFrameNumber ClipEnd = Clip->GetExclusiveEndFrame();
+	const FFrameNumber EndInFrames = FFrameRate::TransformTime(FFrameTime(ClipEnd), TickResolution, DisplayRate).RoundToFrame();
+	const FFrameNumber End = FMath::Max(FFrameRate::TransformTime(FFrameTime(FMath::Max(EndInFrames, FFrameNumber(1))), DisplayRate, TickResolution).RoundToFrame(), FFrameNumber(1));
+	MovieScene->SetPlaybackRange(TRange<FFrameNumber>(FFrameNumber(0), End));
+
+	const double Seconds = TickResolution.AsSeconds(FFrameTime(End));
+	const double Margin = FMath::Max(0.25, Seconds * 0.25);
+	MovieScene->SetWorkingRange(-Margin, Seconds + Margin);
+	MovieScene->SetViewRange(-Margin, Seconds + Margin);
+	return Clip;
 }
 
 void UAnimBenchSequence::SetPreviewCharacter(AActor* InCharacter)

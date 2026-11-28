@@ -116,6 +116,32 @@ bool UAnimBenchEditorLibrary::SetShowHelperControls(UAnimBenchSequence* Sequence
 	return true;
 }
 
+bool UAnimBenchEditorLibrary::SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation)
+{
+	if (!Sequence || !Animation)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SetBaseAnimation needs a valid AnimBench Sequence and animation."));
+		return false;
+	}
+
+	FText Error;
+	bool bDone = false;
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		bDone = Toolkit->SetBaseAnimation(Animation, Error);
+	}
+	else
+	{
+		const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetBaseAnimation", "Set Base Animation"));
+		bDone = Sequence->SetBaseAnimation(Animation, Error) != nullptr;
+	}
+	if (!bDone)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SetBaseAnimation: %s"), *Error.ToString());
+	}
+	return bDone;
+}
+
 UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)
 {
 	return Sequence ? Sequence->ControlRig.LoadSynchronous(/*bForceLoad*/ true) : nullptr;

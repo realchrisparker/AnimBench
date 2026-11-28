@@ -54,7 +54,7 @@ Status words: **done**, **partial** (works, not finished), **not started**.
 
 | Rank | Feature | Why | Status | Size | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 7 | **Add existing animation as a base layer, in one click** | The owner's main reason for layering. Today it takes the Add menu. | not started | S | Toolbar button with an asset picker; places the clip at frame 0 and sets the playback range to it. |
+| 7 | **Add existing animation as a base layer, in one click** | The owner's main reason for layering. Today it takes the Add menu. | done | S | Built and checked (2026-11-27), owner checked by hand, closed: "Base Animation" toolbar menu with an asset picker (only animations that fit the Preview Mesh's skeleton; no montages or mesh-space additives); the pick replaces the clips under the rig with one at frame 0, sets the playback range to its length (nearest whole frame) and frames the timeline; one undo step; "Remove Animation Clips" in the same menu; Python `set_base_animation`. |
 | 8 | **Key pose button** | Quick blocking: key every control (or the selected ones) at this frame. | not started | S | |
 | 9 | **Export settings** | Moved to the must-haves as 6b (with montage export). | | | |
 | 10 | **Playback range and loop controls** | Defines the export length (see rank 2); needed for looping preview. | partial | S | Sequencer already has range markers; make them obvious and add a loop toggle. |
