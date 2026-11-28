@@ -19,7 +19,9 @@ class UAnimMontage;
 class UAnimSequence;
 class UAnimSequenceBase;
 class UControlRig;
+class UMovieSceneControlRigParameterSection;
 class UMovieSceneControlRigParameterTrack;
+struct FRigControlElement;
 class UMovieSceneSection;
 class USkeletalMesh;
 class USkeletalMeshComponent;
@@ -79,6 +81,20 @@ public:
 	 */
 	bool SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError);
 
+	/**
+	 * Keys the Control Rig's controls at the playhead with the values they have now, as one undoable step: with bOnlySelected the
+	 * selected controls, otherwise all of them (controls hidden from the timeline, such as the FK rig's helper controls, are skipped).
+	 * Returns how many controls were keyed.
+	 */
+	int32 KeyPose(bool bOnlySelected);
+
+	/**
+	 * Keys the character's pose at the playhead onto the Control Rig, then removes the animation clips, as one undoable step: the
+	 * character keeps the pose, now as rig keys that are saved, exported and editable. Keys the rig already has at other frames stay
+	 * as they are (they now add to the rest pose instead of the animation). Returns false with OutError when there is nothing to do.
+	 */
+	bool KeyPoseAndRemoveClips(FText& OutError);
+
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 	virtual void PostUndo(bool bSuccess) override;
@@ -111,6 +127,19 @@ private:
 	TSharedRef<SWidget> MakeBaseAnimationMenu();
 	/** Every animation clip on the character, as one undoable step. */
 	void RemoveAllAnimationClips();
+	/** Every animation clip on the character. */
+	TArray<UMovieSceneSection*> GetAllAnimationClips() const;
+	/** The character's Control Rig and the rig section keys go into (may be null), or null when there is no rig track. */
+	UControlRig* GetRigAndSection(UMovieSceneControlRigParameterSection*& OutSection) const;
+	/** Names of the controls that can be keyed: animatable, not masked out of the section, and (with bOnlySelected) selected. */
+	TArray<FName> GetKeyableControls(UControlRig& ControlRig, const UMovieSceneControlRigParameterSection* Section, bool bOnlySelected) const;
+	/** Evaluates the timeline and runs the character's animation (and so the rig) once, right now, at the playhead. */
+	void EvaluateCharacterNow();
+	/**
+	 * What the rig produces for each keyable control at the playhead, in the space its keys add to: for a layered rig the control's
+	 * final value, for the basic FK rig the bone (or curve) it drives. KeyPoseAndRemoveClips compares it before and after the clips go.
+	 */
+	TMap<FName, FTransform> CaptureRigOutput(UControlRig& ControlRig, const TArray<FName>& Controls) const;
 	void CreateSequencer();
 	void CreateDetailsView();
 

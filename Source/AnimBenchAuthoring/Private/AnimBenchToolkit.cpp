@@ -136,6 +136,23 @@ namespace AnimBenchToolkitPrivate
 		return Name;
 	}
 
+	/** A control that places something in space (as opposed to a number channel such as a float or a 2D vector). */
+	bool IsTransformControl(const FRigControlElement& Control)
+	{
+		switch (Control.Settings.ControlType)
+		{
+			case ERigControlType::Transform:
+			case ERigControlType::TransformNoScale:
+			case ERigControlType::EulerTransform:
+			case ERigControlType::Position:
+			case ERigControlType::Rotator:
+			case ERigControlType::Scale:
+				return true;
+			default:
+				return false;
+		}
+	}
+
 	void ShowToast(const FText& Text, bool bSuccess, const FSimpleDelegate& OnHyperlink = FSimpleDelegate(), const FText& HyperlinkText = FText())
 	{
 		FNotificationInfo Info(Text);
@@ -1720,6 +1737,20 @@ void FAnimBenchToolkit::ExtendToolbar()
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.AnimSequence"));
 
 			ToolbarBuilder.AddToolBarButton(
+				FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
+				{
+					// The selected controls when there are any, otherwise all of them.
+					UMovieSceneControlRigParameterSection* Section = nullptr;
+					UControlRig* ControlRig = GetRigAndSection(Section);
+					const bool bAnySelected = ControlRig && !ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control).IsEmpty();
+					KeyPose(bAnySelected);
+				})),
+				NAME_None,
+				LOCTEXT("KeyPoseButton", "Key Pose"),
+				LOCTEXT("KeyPoseTooltip", "Key the Control Rig at the playhead with the pose it has now: the selected controls, or every control when none is selected."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.SetKeyAll"));
+
+			ToolbarBuilder.AddToolBarButton(
 				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::Export)),
 				NAME_None,
 				LOCTEXT("Export", "Export"),
@@ -1792,6 +1823,18 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 	{
 		MenuBuilder.AddSeparator();
 		MenuBuilder.AddMenuEntry(
+			LOCTEXT("KeyPoseAndRemoveClipsEntry", "Key Pose and Remove Clips"),
+			LOCTEXT("KeyPoseAndRemoveClipsTooltip", "Key the character's pose at the playhead onto the Control Rig, then remove the animation clips. The character keeps the pose, now as rig keys you can edit. Use it to start from a pose taken from an animation."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.KeyTriangle20"),
+			FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
+			{
+				FText Error;
+				if (!KeyPoseAndRemoveClips(Error))
+				{
+					AnimBenchToolkitPrivate::ShowToast(Error, false);
+				}
+			})));
+		MenuBuilder.AddMenuEntry(
 			LOCTEXT("RemoveClips", "Remove Animation Clips"),
 			LOCTEXT("RemoveClipsTooltip", "Remove every animation clip under the Control Rig. The keys on the rig stay."),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Delete"),
@@ -1800,13 +1843,238 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 	return MenuBuilder.MakeWidget();
 }
 
-void FAnimBenchToolkit::RemoveAllAnimationClips()
+TArray<UMovieSceneSection*> FAnimBenchToolkit::GetAllAnimationClips() const
 {
 	TArray<UMovieSceneSection*> Clips;
 	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), Sequence->CharacterBindingId))
 	{
 		Clips.Append(Track->GetAllSections());
 	}
+	return Clips;
+}
+
+UControlRig* FAnimBenchToolkit::GetRigAndSection(UMovieSceneControlRigParameterSection*& OutSection) const
+{
+	OutSection = nullptr;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	{
+		UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(Track);
+		if (UControlRig* ControlRig = RigTrack->GetControlRig())
+		{
+			OutSection = Cast<UMovieSceneControlRigParameterSection>(RigTrack->GetSectionToKey());
+			if (!OutSection && !RigTrack->GetAllSections().IsEmpty())
+			{
+				OutSection = Cast<UMovieSceneControlRigParameterSection>(RigTrack->GetAllSections()[0]);
+			}
+			return ControlRig;
+		}
+	}
+	return nullptr;
+}
+
+TArray<FName> FAnimBenchToolkit::GetKeyableControls(UControlRig& ControlRig, const UMovieSceneControlRigParameterSection* Section, bool bOnlySelected) const
+{
+	URigHierarchy* Hierarchy = ControlRig.GetHierarchy();
+	const TArray<FRigElementKey> Selected = bOnlySelected ? Hierarchy->GetSelectedKeys(ERigElementType::Control) : TArray<FRigElementKey>();
+
+	TArray<FName> Controls;
+	Hierarchy->ForEach<FRigControlElement>([&](FRigControlElement* Control) -> bool
+	{
+		const bool bKeyable = Control->Settings.IsAnimatable()
+			&& (!Section || Section->GetControlNameMask(Control->GetFName()))
+			&& (!bOnlySelected || Selected.Contains(Control->GetKey()));
+		if (bKeyable)
+		{
+			Controls.Add(Control->GetFName());
+		}
+		return true;
+	});
+	return Controls;
+}
+
+void FAnimBenchToolkit::EvaluateCharacterNow()
+{
+	if (Sequencer.IsValid())
+	{
+		Sequencer->ForceEvaluate();
+	}
+	if (USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent())
+	{
+		// Without a tick function the animation (and the Control Rig in it) is evaluated right here, on this thread.
+		MeshComponent->TickAnimation(0.f, false);
+		MeshComponent->RefreshBoneTransforms();
+	}
+}
+
+TMap<FName, FTransform> FAnimBenchToolkit::CaptureRigOutput(UControlRig& ControlRig, const TArray<FName>& Controls) const
+{
+	TMap<FName, FTransform> Output;
+	URigHierarchy* Hierarchy = ControlRig.GetHierarchy();
+	const bool bFKRig = ControlRig.IsA<UFKControlRig>();
+	for (const FName& Name : Controls)
+	{
+		// Looked up each time: the rig may rebuild its hierarchy when the timeline changes, which moves the elements.
+		FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		if (!Control)
+		{
+			continue;
+		}
+		if (!bFKRig)
+		{
+			// A layered rig: where a transform control ends up in the rig (its global transform), or a channel's final value (the
+			// animation's value from the backwards solve, with the key added to it).
+			Output.Add(Name, AnimBenchToolkitPrivate::IsTransformControl(*Control)
+				? Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(Control->GetKey()))
+				: Hierarchy->GetControlValue(Control, ERigControlValueType::Current).GetAsTransform(Control->Settings.ControlType, Control->Settings.PrimaryAxis));
+			continue;
+		}
+
+		// The FK rig adds its keys to the bone (or curve) of the same name.
+		const bool bCurve = Control->Settings.ControlType == ERigControlType::Float;
+		const ERigElementType TargetType = bCurve ? ERigElementType::Curve : ERigElementType::Bone;
+		const FRigElementKey Target(UFKControlRig::GetControlTargetName(Name, TargetType), TargetType);
+		const int32 TargetIndex = Hierarchy->GetIndex(Target);
+		if (TargetIndex == INDEX_NONE)
+		{
+			continue;
+		}
+		Output.Add(Name, bCurve ? FTransform(FVector(Hierarchy->GetCurveValue(Target), 0.0, 0.0)) : Hierarchy->GetLocalTransform(TargetIndex));
+	}
+	return Output;
+}
+
+int32 FAnimBenchToolkit::KeyPose(bool bOnlySelected)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		return 0;
+	}
+	const TArray<FName> Controls = GetKeyableControls(*ControlRig, Section, bOnlySelected);
+	if (Controls.IsEmpty())
+	{
+		return 0;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("KeyPose", "Key Pose"));
+	if (Section)
+	{
+		Section->Modify();
+	}
+	const FRigControlModifiedContext Context(EControlRigSetKey::Always);
+	for (const FName& Name : Controls)
+	{
+		// Setting a control to its own value with "always key" keys it at the playhead, the same way a gizmo drag does.
+		ControlRig->SetControlValueImpl(Name, ControlRig->GetControlValue(Name), /*bNotify*/ true, Context, /*bSetupUndo*/ false);
+	}
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	}
+	return Controls.Num();
+}
+
+bool FAnimBenchToolkit::KeyPoseAndRemoveClips(FText& OutError)
+{
+	const TArray<UMovieSceneSection*> Clips = GetAllAnimationClips();
+	if (Clips.IsEmpty())
+	{
+		OutError = LOCTEXT("KeepPoseNoClips", "There is no animation clip to take the pose from.");
+		return false;
+	}
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Sequencer.IsValid())
+	{
+		OutError = LOCTEXT("KeepPoseNoRig", "The character has no Control Rig to key the pose on.");
+		return false;
+	}
+
+	// Booleans and enums are not added to the animation, so there is nothing to carry over for them.
+	TArray<FName> Controls = GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false);
+	Controls.RemoveAll([ControlRig](const FName& Name)
+	{
+		const FRigControlElement* Control = ControlRig->GetHierarchy()->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		return !Control || !Control->CanTreatAsAdditive();
+	});
+
+	// The rig adds each key to what comes from underneath: Output = Key * Underneath. With the clips gone the underneath changes,
+	// so the key that gives the same output is Before * After^-1 * Key, for each FK control and each layered rig's channel. A
+	// layered rig's transform controls are put back where they were instead (their global transforms), parents first, the way a
+	// gizmo drag sets them: the rig solves again after each one, so its children start from the right place.
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	EvaluateCharacterNow();
+	const TMap<FName, FTransform> Before = CaptureRigOutput(*ControlRig, Controls);
+
+	const FScopedTransaction Transaction(LOCTEXT("KeyPoseAndRemoveClips", "Key Pose and Remove Clips"));
+	Sequence->GetMovieScene()->Modify();
+	RemoveAnimationClips(Clips);
+	Sequencer->RestorePreAnimatedState();
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
+	EvaluateCharacterNow();
+	const TMap<FName, FTransform> After = CaptureRigOutput(*ControlRig, Controls);
+
+	if (Section)
+	{
+		Section->Modify();
+	}
+	const FRigControlModifiedContext Context(EControlRigSetKey::Always);
+	TArray<FName> PlacedControls;
+	for (const FName& Name : Controls)
+	{
+		const FRigControlElement* Control = ControlRig->GetHierarchy()->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		const FTransform* BeforeTransform = Before.Find(Name);
+		const FTransform* AfterTransform = After.Find(Name);
+		if (!Control || !BeforeTransform || !AfterTransform)
+		{
+			continue;
+		}
+		if (!bFKRig && AnimBenchToolkitPrivate::IsTransformControl(*Control))
+		{
+			PlacedControls.Add(Name);
+			continue;
+		}
+		const ERigControlType Type = Control->Settings.ControlType;
+		const ERigControlAxis Axis = Control->Settings.PrimaryAxis;
+		const FTransform Key = ControlRig->GetControlValue(Name).GetAsTransform(Type, Axis);
+		FTransform NewKey = (*BeforeTransform) * AfterTransform->Inverse() * Key;
+		NewKey.NormalizeRotation();
+
+		FRigControlValue Value;
+		Value.SetFromTransform(NewKey, Type, Axis);
+		ControlRig->SetControlValueImpl(Name, Value, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+	}
+
+	// Placing a control moves the controls under it, and the rig does not list its controls parents first, so go over them again
+	// until none has moved (a key at the same frame is replaced, not added).
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	for (int32 Pass = 0; Pass < 4 && !PlacedControls.IsEmpty(); ++Pass)
+	{
+		bool bMovedAny = false;
+		for (const FName& Name : PlacedControls)
+		{
+			const FTransform& Target = Before.FindChecked(Name);
+			const FTransform Current = Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(FRigElementKey(Name, ERigElementType::Control)));
+			if (Pass > 0 && Current.Equals(Target, 0.01))
+			{
+				continue;
+			}
+			ControlRig->SetControlGlobalTransform(Name, Target, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+			bMovedAny = true;
+		}
+		if (!bMovedAny)
+		{
+			break;
+		}
+	}
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	return true;
+}
+
+void FAnimBenchToolkit::RemoveAllAnimationClips()
+{
+	const TArray<UMovieSceneSection*> Clips = GetAllAnimationClips();
 	if (Clips.IsEmpty())
 	{
 		return;

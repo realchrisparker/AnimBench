@@ -61,10 +61,11 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 - **Details:** the Preview Mesh and the Control Rig.
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
-The toolbar has three AnimBench buttons:
+The toolbar has four AnimBench buttons:
 
 - **Frame Character** points the camera at the character.
 - **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
+- **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)).
 - **Export** bakes the animation into an Animation Sequence asset.
 
 ## 5. Choosing the character and the Control Rig
@@ -129,6 +130,8 @@ Rigs made for a character are not affected; they have their own designed control
 
 A left drag without Alt is a box select, not a camera move, as in Epic's Control Rig editor. You can turn this off with Epic's Control Rig Editor setting **Left Mouse Drag Does Marquee** (search for it in **Edit > Editor Preferences**).
 
+**Key Pose** (toolbar): keys the Control Rig at the playhead with the pose it has now, so the pose is held there. With controls selected it keys only those; with none selected it keys every control. Use it to block out key poses, or to lock a pose before you change the frames around it. It is one undo step.
+
 **Keys and timing:** use the timeline as in any Sequencer: move, copy, paste and delete keys, change their interpolation, or edit them in the curve editor.
 
 ## 7. Animating on top of an existing animation
@@ -141,6 +144,13 @@ The Control Rig is always a **layer**. Its keys are added on top of whatever pla
 4. Pose the character with the Control Rig. Your keys offset the animation underneath. With no keys, the animation plays as it is, apart from what the rig itself does: some rigs nudge a few bones even without keys (the UE5 Mannequin's `CR_Mannequin_Body` moves the calves and feet slightly, exactly as it does in Epic's own Level Sequences). The Basic FK rig changes nothing.
 
 **Base Animation > Remove Animation Clips** takes every clip away again; the keys on the rig stay.
+
+**Starting from a pose in an animation.** Pick the animation with **Base Animation**, move the playhead to the frame you want, then choose **Base Animation > Key Pose and Remove Clips**. The pose at the playhead is keyed onto the Control Rig and the animation clips are removed, so the character keeps the pose as rig keys you can edit, save and export. It is one undo step.
+
+- With the Basic FK rig the pose is kept exactly.
+- With a rig like `CR_Mannequin_Body` it is kept very closely. Its legs are solved partly from the pose underneath, so the knees can move slightly (a few centimetres).
+- Keys the rig already has on other frames are not changed. They were made on top of the animation, so without it they give a different pose: check them, or use this on a rig with no keys yet.
+- Hidden helper controls are not keyed, so those bones (twist bones, IK targets) go back to their rest pose.
 
 To stack several animation clips, click **+** on the character's **Animation** track (or add the track from the character's **+** (Add) button) and pick more. Trim and blend them as in Sequencer. Clips added this way do not change the playback range: set it yourself.
 
@@ -234,6 +244,8 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_control_rig(sequence, rig, use_even_if_it_does_not_fit=False)` | Sets the Control Rig: a Control Rig Blueprint, its class, or a Control Rig asset. `None` means the Basic FK rig. A rig that does not fit is replaced by the FK rig unless `use_even_if_it_does_not_fit` is `True`. |
 | `set_show_helper_controls(sequence, show)` | Shows or hides the Basic FK rig's helper controls, the same as the Show Helper Controls checkbox. Undoable. |
 | `set_base_animation(sequence, animation)` | Same as the Base Animation button: the animation becomes the only clip under the rig, at frame 0, and the playback range is set to its length. The asset must have been opened in its AnimBench tab once. Undoable. |
+| `key_pose(sequence, only_selected=False)` | Same as the Key Pose button: keys the rig at the playhead with its current pose (all controls, or only the selected ones). Returns how many controls were keyed. The tab must be open. Undoable. |
+| `key_pose_and_remove_clips(sequence)` | Same as Base Animation > Key Pose and Remove Clips. The tab must be open. Undoable. |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
 | `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |

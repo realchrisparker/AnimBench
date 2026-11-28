@@ -142,6 +142,34 @@ bool UAnimBenchEditorLibrary::SetBaseAnimation(UAnimBenchSequence* Sequence, UAn
 	return bDone;
 }
 
+int32 UAnimBenchEditorLibrary::KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("KeyPose: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
+		return 0;
+	}
+	return Toolkit->KeyPose(bOnlySelected);
+}
+
+bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("KeyPoseAndRemoveClips: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
+		return false;
+	}
+	FText Error;
+	if (!Toolkit->KeyPoseAndRemoveClips(Error))
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("KeyPoseAndRemoveClips: %s"), *Error.ToString());
+		return false;
+	}
+	return true;
+}
+
 UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)
 {
 	return Sequence ? Sequence->ControlRig.LoadSynchronous(/*bForceLoad*/ true) : nullptr;

@@ -60,6 +60,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static bool SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation);
 
+	/**
+	 * Keys the Control Rig at the playhead with the pose it has now, the same as the Key Pose toolbar button: with bOnlySelected the
+	 * selected controls, otherwise all of them. The sequence's AnimBench tab must be open. Returns how many controls were keyed.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
+	static int32 KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false);
+
+	/**
+	 * Keys the character's pose at the playhead onto the Control Rig, then removes the animation clips, the same as Base Animation >
+	 * Key Pose and Remove Clips: the character keeps the pose as rig keys. The sequence's AnimBench tab must be open. Returns false
+	 * and logs why when there is nothing to do.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
+	static bool KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence);
+
 	/** The Control Rig the sequence uses (a class or a Control Rig asset), or None for the basic FK rig. Loads it if needed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static UObject* GetControlRig(UAnimBenchSequence* Sequence);
