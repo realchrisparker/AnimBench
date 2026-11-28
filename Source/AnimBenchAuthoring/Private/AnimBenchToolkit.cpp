@@ -52,6 +52,8 @@
 #include "MovieScene.h"
 #include "MovieSceneToolHelpers.h"
 #include "PropertyEditorModule.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "Rigs/FKControlRig.h"
 #include "Rigs/RigHierarchy.h"
 #include "Rigs/RigHierarchyElements.h"
@@ -746,17 +748,47 @@ bool FAnimBenchToolkit::ApplyHelperControlMask(UMovieSceneControlRigParameterTra
 	}
 
 	const UAnimBenchSettings* Settings = GetDefault<UAnimBenchSettings>();
+
+	// Bones the mesh skins: a bone no vertex is weighted to (weapon, prop and attach bones) is a helper too, whatever its name.
+	TSet<FName> SkinnedBones;
+	if (Settings->bHideUnskinnedBones)
+	{
+		const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+		const USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+		const FSkeletalMeshRenderData* RenderData = Mesh ? Mesh->GetResourceForRendering() : nullptr;
+		if (RenderData && !RenderData->LODRenderData.IsEmpty())
+		{
+			const FReferenceSkeleton& RefSkeleton = Mesh->GetRefSkeleton();
+			for (const FSkelMeshRenderSection& RenderSection : RenderData->LODRenderData[0].RenderSections)
+			{
+				for (const FBoneIndexType BoneIndex : RenderSection.BoneMap)
+				{
+					if (RefSkeleton.IsValidIndex(BoneIndex))
+					{
+						SkinnedBones.Add(RefSkeleton.GetBoneName(BoneIndex));
+					}
+				}
+			}
+		}
+	}
+	int32 NumByName = 0;
+	const auto IsHelper = [Settings, &SkinnedBones](const FName& BoneName)
+	{
+		// No skinning data at all (the mesh is not ready) must not hide every bone.
+		return Settings->IsHelperBone(BoneName) || (!SkinnedBones.IsEmpty() && !SkinnedBones.Contains(BoneName));
+	};
+
 	TArray<FName> HelperControls;
 	for (const FRigBoneElement* Bone : Hierarchy->GetBones())
 	{
-		if (!Settings->IsHelperBone(Bone->GetFName()))
+		if (!IsHelper(Bone->GetFName()))
 		{
 			continue;
 		}
 		bool bOnlyHelpersBelow = true;
 		for (const FRigElementKey& Child : Hierarchy->GetChildren(Bone->GetKey(), /*bRecursive*/ true))
 		{
-			if (Child.Type == ERigElementType::Bone && !Settings->IsHelperBone(Child.Name))
+			if (Child.Type == ERigElementType::Bone && !IsHelper(Child.Name))
 			{
 				bOnlyHelpersBelow = false;
 				break;
@@ -765,6 +797,8 @@ bool FAnimBenchToolkit::ApplyHelperControlMask(UMovieSceneControlRigParameterTra
 		if (bOnlyHelpersBelow)
 		{
 			HelperControls.Add(UFKControlRig::GetControlName(Bone->GetFName(), ERigElementType::Bone));
+			NumByName += Settings->IsHelperBone(Bone->GetFName()) ? 1 : 0;
+			UE_LOG(LogAnimBench, Verbose, TEXT("Helper bone %s (%s)"), *Bone->GetFName().ToString(), Settings->IsHelperBone(Bone->GetFName()) ? TEXT("name") : TEXT("not skinned"));
 		}
 	}
 
@@ -794,8 +828,8 @@ bool FAnimBenchToolkit::ApplyHelperControlMask(UMovieSceneControlRigParameterTra
 
 	if (bChanged)
 	{
-		UE_LOG(LogAnimBench, Log, TEXT("%s: %d helper controls of the basic FK rig %s (Project Settings > AnimBench > Helper Bone Patterns)."),
-			*GetNameSafe(Sequence), HelperControls.Num(), bShow ? TEXT("shown") : TEXT("hidden"));
+		UE_LOG(LogAnimBench, Log, TEXT("%s: %d helper controls of the basic FK rig %s: %d by name, %d not skinned by the mesh (Project Settings > AnimBench > Basic FK Rig)."),
+			*GetNameSafe(Sequence), HelperControls.Num(), bShow ? TEXT("shown") : TEXT("hidden"), NumByName, HelperControls.Num() - NumByName);
 	}
 	if (bChanged && !bShow)
 	{
@@ -1243,8 +1277,34 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 	Params.RootToLocalTransform = Sequencer->GetFocusedMovieSceneSequenceTransformUnwarped();
 	Params.bForceUseOfMovieScenePlaybackRange = false;
 
+	// An animation clip with Force Root Lock on plays with its root pinned. To keep its root travel in the export, lift the lock for
+	// the bake only, in memory: the flag is put back right after, and the animation asset is not marked as changed.
+	TArray<UAnimSequence*> UnlockedClips;
+	if (Settings.bKeepRootTravelFromClips)
+	{
+		for (const UMovieSceneSection* Clip : GetAllAnimationClips())
+		{
+			const UMovieSceneSkeletalAnimationSection* AnimClip = Cast<UMovieSceneSkeletalAnimationSection>(Clip);
+			UAnimSequence* Animation = AnimClip ? Cast<UAnimSequence>(AnimClip->Params.Animation) : nullptr;
+			if (Animation && Animation != Target && Animation->bForceRootLock && !UnlockedClips.Contains(Animation))
+			{
+				Animation->bForceRootLock = false;
+				UnlockedClips.Add(Animation);
+			}
+		}
+	}
+
 	Sequencer->ForceEvaluate();
 	const bool bSuccess = MovieSceneToolHelpers::ExportToAnimSequence(Target, Options, Params, MeshComponent);
+
+	for (UAnimSequence* Animation : UnlockedClips)
+	{
+		Animation->bForceRootLock = true;
+	}
+	if (!UnlockedClips.IsEmpty())
+	{
+		UE_LOG(LogAnimBench, Log, TEXT("%s: kept the root travel of %d animation clip(s) with Force Root Lock on (Export > Keep Root Travel From Clips)."), *GetNameSafe(Sequence), UnlockedClips.Num());
+	}
 
 	// Baking walks the whole timeline; put the playhead back where the user left it.
 	Sequencer->SetGlobalTime(SavedTime);

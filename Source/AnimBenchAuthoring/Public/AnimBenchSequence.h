@@ -39,6 +39,15 @@ struct ANIMBENCHAUTHORING_API FAnimBenchExportSettings
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Root Motion")
 	bool bForceRootLock = false;
 
+	/**
+	 * Some animations have Force Root Lock on in their own settings (many locomotion animations do), which pins their root bone while
+	 * they play, so they show in place under the rig. With this on, Export still writes the root bone's travel from those animation
+	 * clips, so the exported animation moves and the game can use the travel as root motion. Off: the export stays in place, as shown.
+	 * The animations themselves are not changed.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Root Motion", meta = (DisplayName = "Keep Root Travel From Clips"))
+	bool bKeepRootTravelFromClips = true;
+
 	/** Marks the animation as looping (asset players such as sequence players use it). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Animation")
 	bool bLoop = false;
@@ -122,8 +131,8 @@ public:
 	FControlRigAssetSoftReference ControlRig;
 
 	/**
-	 * Basic FK rig only: show the controls of helper bones (IK targets, twist, weapon and similar; see Project Settings > AnimBench).
-	 * When off they are hidden and switched off, so those bones follow the animation underneath.
+	 * Basic FK rig only: show the controls of helper bones (IK targets, twist, weapon and similar, and bones the mesh does not skin; see
+	 * Project Settings > AnimBench). When off they are hidden and switched off, so those bones follow the animation underneath.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Character")
 	bool bShowHelperControls = false;

@@ -39,6 +39,14 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Basic FK Rig")
 	TArray<FString> HelperBonePatterns;
 
+	/**
+	 * Also hide the controls of bones the Preview Mesh does not skin (no vertex is weighted to them), such as weapon, prop and attach
+	 * bones, whatever their names. As with the patterns, a bone is only hidden when every bone below it is hidden too, so an unskinned
+	 * root or spine bone with posable children stays. Show Helper Controls in the Details panel shows them again.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Basic FK Rig")
+	bool bHideUnskinnedBones = true;
+
 	/** True when the bone's name matches one of HelperBonePatterns. */
 	bool IsHelperBone(const FName& BoneName) const;
 };

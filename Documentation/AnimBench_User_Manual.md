@@ -103,8 +103,9 @@ Changing the rig replaces the Control Rig track, so its keys are removed. AnimBe
 Many skeletons have bones that are not meant to be posed by hand: IK targets, twist bones, weapon and attach points. On the Basic FK rig their controls clutter the viewport and the timeline, so AnimBench hides them. A hidden control is also switched off: its bone follows the animation underneath, and it cannot be keyed.
 
 - To show them, tick **Show Helper Controls** in the Details panel (it appears while the Basic FK rig is used). Untick it to hide them again. Either way it is one undoable step, and keys you made on helper controls come back when they are shown.
-- Which bones count as helpers is set in **Project Settings > Plugins > AnimBench > Helper Bone Patterns** (see [section 11](#11-project-settings)). A bone is only treated as a helper when every bone below it is one too, so a helper bone with posable children (for example a face attach bone) stays visible.
-- Characters with many extra bones may need extra patterns. For example, Paragon's TwinBlast also needs `ult_*` and `grenade*`. Even then, a line from a visible bone to its first hidden child is still drawn by Unreal's FK display.
+- A bone is a helper when its name matches **Project Settings > Plugins > AnimBench > Helper Bone Patterns**, or when the Preview Mesh does not skin it (no vertex is weighted to it, as with weapon, prop and attach bones), whatever its name (see [section 11](#11-project-settings)). Posing an unskinned bone changes nothing you can see on that mesh.
+- A bone is only treated as a helper when every bone below it is one too, so a helper bone with posable children (for example an unskinned root, or a face attach bone) stays visible.
+- For example, Paragon's TwinBlast hides 90 of its 204 bone controls: 33 by name and 57 unskinned (its ultimate-weapon bones, collar flaps and dog tag). A line from a visible bone to its first hidden child is still drawn by Unreal's FK display.
 
 Rigs made for a character are not affected; they have their own designed controls.
 
@@ -202,7 +203,7 @@ Exporting is not an undo step. Undo after an export undoes your last edit, not t
 
 The **Export** section of the Details panel holds what Export writes besides the motion. The settings are saved in the AnimBench Sequence, so every export gives the same result. They are applied to the exported assets each time, so change them here rather than in the exported animation.
 
-- **Root Motion:** Enable Root Motion, Root Motion Root Lock and Force Root Lock, the same settings as on any Animation Sequence.
+- **Root Motion:** Enable Root Motion, Root Motion Root Lock and Force Root Lock, the same settings as on any Animation Sequence. **Keep Root Travel From Clips** (on by default): many locomotion animations have Force Root Lock on in their own settings, so they play in place under the rig, in AnimBench as in Sequencer. With this on, Export still writes their root bone's travel, so the exported animation moves forward and the game can use it as root motion. Turn it off to export in place, as shown. The animations themselves are not changed.
 - **Animation:** Loop; Export Curves (animation and material curves); Export Morph Targets.
 - **Additive:** export an additive animation (Additive Type), and what it is relative to (Base Pose Type, Base Pose Animation, Base Pose Frame).
 - **Montage:** tick **Also Export a Montage** to get a Montage that plays the exported animation, with the Montage Slot (picked from the character's skeleton), Blend In Time, Blend Out Time and Enable Auto Blend Out.
@@ -231,6 +232,7 @@ Save the Montage together with the animation.
 - **Default Preview Mesh:** the mesh every new asset gets.
 - **Default Control Rig:** the rig every new asset gets. Leave it empty to start with the Basic FK rig.
 - **Helper Bone Patterns:** bones whose Basic FK rig controls are hidden (see [Helper controls](#helper-controls-basic-fk-rig)). `*` matches anything, and case does not matter. The defaults are `ik_*`, `*twist*`, `*weapon*`, `*attach*`, `*socket*`, `*_end`, `VB *`, `interaction` and `center_of_mass`. A changed list applies to an asset the next time it is opened.
+- **Hide Unskinned Bones** (on by default): also hide the Basic FK rig controls of bones the Preview Mesh does not skin.
 
 The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
 
