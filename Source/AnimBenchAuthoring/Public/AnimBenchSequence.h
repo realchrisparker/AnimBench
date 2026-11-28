@@ -48,15 +48,15 @@ struct ANIMBENCHAUTHORING_API FAnimBenchExportSettings
 	TEnumAsByte<EAdditiveAnimationType> AdditiveAnimType = AAT_None;
 
 	/** What an additive animation is relative to. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Type", EditCondition = "AdditiveAnimType != AAT_None"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Type", EditCondition = "AdditiveAnimType != EAdditiveAnimationType::AAT_None"))
 	TEnumAsByte<EAdditiveBasePoseType> BasePoseType = ABPT_RefPose;
 
 	/** The animation the base pose comes from ("Selected animation" base pose types). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Animation", EditCondition = "AdditiveAnimType != AAT_None"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Animation", EditCondition = "AdditiveAnimType != EAdditiveAnimationType::AAT_None"))
 	TSoftObjectPtr<UAnimSequence> BasePoseAnimation;
 
 	/** The frame used as base pose ("frame" base pose types). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Frame", ClampMin = "0", EditCondition = "AdditiveAnimType != AAT_None"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export|Additive", meta = (DisplayName = "Base Pose Frame", ClampMin = "0", EditCondition = "AdditiveAnimType != EAdditiveAnimationType::AAT_None"))
 	int32 BasePoseFrame = 0;
 
 	/** Bakes animation curves (attribute and material curves) into the export. */
