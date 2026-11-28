@@ -212,6 +212,15 @@ void FAnimBenchViewportClient::SelectControlsInMarquee()
 	Invalidate();
 }
 
+void FAnimBenchViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
+{
+	FEditorViewportClient::Draw(View, PDI);
+	if (ExtraDraw)
+	{
+		ExtraDraw(View, PDI);
+	}
+}
+
 void FAnimBenchViewportClient::FrameBounds(const FBoxSphereBounds& Bounds)
 {
 	// The character faces +X, as in a level (see AAnimBenchPreviewCharacter), so look at its front from a little above and to its

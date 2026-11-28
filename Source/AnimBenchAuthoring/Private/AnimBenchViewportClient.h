@@ -36,6 +36,11 @@ public:
 	/** Points the camera at the front of a character with the given bounds. */
 	void FrameBounds(const FBoxSphereBounds& Bounds);
 
+	virtual void Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI) override;
+
+	/** Extra lines and points drawn in the viewport (the trajectories). */
+	TFunction<void(const FSceneView*, FPrimitiveDrawInterface*)> ExtraDraw;
+
 private:
 	enum class EMarqueeState : uint8
 	{

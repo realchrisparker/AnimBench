@@ -75,6 +75,66 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
 	static bool KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence);
 
+	/**
+	 * Bakes the animation clips into rig keys on every frame of the playback range, then removes the clips, the same as Base Animation
+	 * > Bake Clips to Rig Keys. The sequence's AnimBench tab must be open. Returns false and logs why when there is nothing to do.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
+	static bool BakeClipsToRigKeys(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Creates an AnimBench Sequence next to Animation (AB_<name>), on a mesh made for its skeleton, opens it and puts Animation under
+	 * the rig as its base animation, the same as Edit in AnimBench in the Content Browser. Returns the new asset (not saved), or None.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
+	static UAnimBenchSequence* EditInAnimBench(UAnimSequenceBase* Animation);
+
+	/**
+	 * Copies the pose at the playhead to AnimBench's pose clipboard: the selected controls with bOnlySelected, otherwise all of them.
+	 * The tab must be open. Returns how many controls were copied.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
+	static int32 CopyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false);
+
+	/** Pastes the copied pose at the playhead and keys it; bMirrored swaps left and right. The tab must be open. Undoable. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
+	static bool PastePose(UAnimBenchSequence* Sequence, bool bMirrored = false);
+
+	/** Mirrors the whole pose at the playhead (left onto right, right onto left) and keys it. The tab must be open. Undoable. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
+	static bool MirrorPose(UAnimBenchSequence* Sequence);
+
+	/** Moves the playhead of the sequence's open AnimBench tab to a timeline frame (Key Pose, Paste Pose and the onion skin use it). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
+	static bool SetCurrentFrame(UAnimBenchSequence* Sequence, int32 Frame);
+
+	/** The playhead's timeline frame in the sequence's open AnimBench tab (0 when the tab is closed). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
+	static int32 GetCurrentFrame(UAnimBenchSequence* Sequence);
+
+	/** Sets the playback range (the export range) to the start and end of the animation clips. Undoable. False when there is none. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
+	static bool FitPlaybackRangeToClips(UAnimBenchSequence* Sequence);
+
+	/** Sets the playback range (the export range) from the first key to the last. Undoable. False when there are no keys. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
+	static bool FitPlaybackRangeToKeys(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Onion skin settings of the AnimBench viewport (kept per user, for every AnimBench Sequence), the same as the Onion Skin toolbar
+	 * menu: on or off, how many ghosts before and after the playhead, and the frames between them.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static void SetOnionSkin(bool bShow, int32 GhostsBefore = 2, int32 GhostsAfter = 2, int32 FramesBetween = 5);
+
+	/** Shows or hides the trajectories of the selected controls in the AnimBench viewport (kept per user). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static void SetTrajectories(bool bShow);
+
+	/** How many onion skin ghosts the sequence's open tab shows, and how many trajectory points it draws. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static void GetViewAidCounts(UAnimBenchSequence* Sequence, int32& OutGhosts, int32& OutTrajectoryPoints);
+
 	/** The Control Rig the sequence uses (a class or a Control Rig asset), or None for the basic FK rig. Loads it if needed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static UObject* GetControlRig(UAnimBenchSequence* Sequence);

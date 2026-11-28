@@ -7,6 +7,8 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
 #include "AssetRegistry/AssetData.h"
+#include "Channels/MovieSceneChannel.h"
+#include "Channels/MovieSceneChannelProxy.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/Actor.h"
 #include "MovieScene.h"
@@ -148,6 +150,105 @@ UMovieSceneSection* UAnimBenchSequence::SetBaseAnimation(UAnimSequenceBase* Anim
 	MovieScene->SetWorkingRange(-Margin, Seconds + Margin);
 	MovieScene->SetViewRange(-Margin, Seconds + Margin);
 	return Clip;
+}
+
+void UAnimBenchSequence::GetPlaybackFrames(int32& OutStart, int32& OutEnd) const
+{
+	OutStart = OutEnd = 0;
+	if (!MovieScene)
+	{
+		return;
+	}
+	const TRange<FFrameNumber> Range = MovieScene->GetPlaybackRange();
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	OutStart = FFrameRate::TransformTime(FFrameTime(Range.GetLowerBoundValue()), TickResolution, DisplayRate).RoundToFrame().Value;
+	OutEnd = FFrameRate::TransformTime(FFrameTime(Range.GetUpperBoundValue()), TickResolution, DisplayRate).RoundToFrame().Value;
+}
+
+void UAnimBenchSequence::SetPlaybackFrames(int32 Start, int32 End)
+{
+	if (!MovieScene)
+	{
+		return;
+	}
+	End = FMath::Max(End, Start + 1);
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	const FFrameNumber StartTick = FFrameRate::TransformTime(FFrameTime(Start), DisplayRate, TickResolution).RoundToFrame();
+	const FFrameNumber EndTick = FFrameRate::TransformTime(FFrameTime(End), DisplayRate, TickResolution).RoundToFrame();
+	MovieScene->Modify();
+	MovieScene->SetPlaybackRange(TRange<FFrameNumber>(StartTick, EndTick));
+}
+
+bool UAnimBenchSequence::FitPlaybackRangeToClips()
+{
+	UMovieSceneSkeletalAnimationTrack* Track = MovieScene ? MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(CharacterBindingId) : nullptr;
+	TOptional<TRange<FFrameNumber>> Union;
+	for (const UMovieSceneSection* Clip : Track ? Track->GetAllSections() : TArray<UMovieSceneSection*>())
+	{
+		if (Clip->HasStartFrame() && Clip->HasEndFrame())
+		{
+			Union = Union.IsSet() ? TRange<FFrameNumber>::Hull(Union.GetValue(), Clip->GetRange()) : Clip->GetRange();
+		}
+	}
+	if (!Union.IsSet())
+	{
+		return false;
+	}
+	MovieScene->Modify();
+	MovieScene->SetPlaybackRange(TRange<FFrameNumber>(Union->GetLowerBoundValue(), Union->GetUpperBoundValue()));
+	// Clips can start or end between timeline frames; put the range on whole frames.
+	int32 Start = 0, End = 0;
+	GetPlaybackFrames(Start, End);
+	SetPlaybackFrames(Start, End);
+	return true;
+}
+
+bool UAnimBenchSequence::FitPlaybackRangeToKeys()
+{
+	const FMovieSceneBinding* Binding = MovieScene ? MovieScene->FindBinding(CharacterBindingId) : nullptr;
+	if (!Binding)
+	{
+		return false;
+	}
+	TOptional<FFrameNumber> First, Last;
+	for (const UMovieSceneTrack* Track : Binding->GetTracks())
+	{
+		if (Track->IsA<UMovieSceneSkeletalAnimationTrack>())
+		{
+			continue; // clips are not keys; Fit to Clips covers them
+		}
+		for (UMovieSceneSection* Section : Track->GetAllSections())
+		{
+			for (const FMovieSceneChannelEntry& Entry : Section->GetChannelProxy().GetAllEntries())
+			{
+				for (FMovieSceneChannel* Channel : Entry.GetChannels())
+				{
+					TArray<FFrameNumber> Times;
+					if (Channel)
+					{
+						Channel->GetKeys(TRange<FFrameNumber>::All(), &Times, nullptr);
+					}
+					for (const FFrameNumber& Time : Times)
+					{
+						First = First.IsSet() ? FMath::Min(First.GetValue(), Time) : Time;
+						Last = Last.IsSet() ? FMath::Max(Last.GetValue(), Time) : Time;
+					}
+				}
+			}
+		}
+	}
+	if (!First.IsSet())
+	{
+		return false;
+	}
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	const int32 StartFrame = FFrameRate::TransformTime(FFrameTime(First.GetValue()), TickResolution, DisplayRate).FloorToFrame().Value;
+	const int32 EndFrame = FFrameRate::TransformTime(FFrameTime(Last.GetValue()), TickResolution, DisplayRate).CeilToFrame().Value;
+	SetPlaybackFrames(StartFrame, EndFrame);
+	return true;
 }
 
 void UAnimBenchSequence::SetPreviewCharacter(AActor* InCharacter)

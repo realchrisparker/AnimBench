@@ -13,9 +13,13 @@
 #include "Engine/SkeletalMesh.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Misc/PackageName.h"
+#include "MovieScene.h"
 #include "PropertyCustomizationHelpers.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
+#include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "AnimBenchSequenceDetails"
@@ -113,6 +117,178 @@ void FAnimBenchSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 				if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
 				{
 					Pinned->SetShowHelperControls(State == ECheckBoxState::Checked);
+				}
+			})
+		];
+
+	AddPlaybackCategory(DetailBuilder, WeakToolkit, WeakSequence);
+
+	// Character, then Playback, then what Export writes.
+	DetailBuilder.SortCategories([](const TMap<FName, IDetailCategoryBuilder*>& Categories)
+	{
+		int32 Order = 0;
+		for (const FName Name : { FName("Character"), FName("Playback"), FName("Export") })
+		{
+			if (IDetailCategoryBuilder* const* Found = Categories.Find(Name))
+			{
+				(*Found)->SetSortOrder(Order++);
+			}
+		}
+	});
+}
+
+void FAnimBenchSequenceDetails::AddPlaybackCategory(IDetailLayoutBuilder& DetailBuilder, TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence)
+{
+	IDetailCategoryBuilder& Category = DetailBuilder.EditCategory("Playback", LOCTEXT("PlaybackCategory", "Playback"));
+
+	const auto GetFrame = [WeakSequence](bool bStart) -> TOptional<int32>
+	{
+		int32 Start = 0, End = 0;
+		if (WeakSequence.IsValid())
+		{
+			WeakSequence->GetPlaybackFrames(Start, End);
+		}
+		return bStart ? Start : End;
+	};
+	const auto SetFrame = [WeakToolkit, WeakSequence](bool bStart, int32 Value)
+	{
+		const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin();
+		if (!Pinned.IsValid() || !WeakSequence.IsValid())
+		{
+			return;
+		}
+		int32 Start = 0, End = 0;
+		WeakSequence->GetPlaybackFrames(Start, End);
+		(bStart ? Start : End) = Value;
+		if (bStart && End <= Start)
+		{
+			End = Start + 1; // moving the start past the end keeps a one-frame range
+		}
+		Pinned->SetPlaybackFrames(Start, FMath::Max(End, Start + 1));
+	};
+	const auto MakeFrameBox = [&GetFrame, &SetFrame](bool bStart, const FText& Label, const FText& Tooltip) -> TSharedRef<SWidget>
+	{
+		return SNew(SNumericEntryBox<int32>)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.ToolTipText(Tooltip)
+			.Label()
+			[
+				SNumericEntryBox<int32>::BuildLabel(Label, FLinearColor::White, FLinearColor(0.1f, 0.1f, 0.1f))
+			]
+			.Value_Lambda([GetFrame, bStart]() { return GetFrame(bStart); })
+			.OnValueCommitted_Lambda([SetFrame, bStart](int32 Value, ETextCommit::Type) { SetFrame(bStart, Value); });
+	};
+
+	Category.AddCustomRow(LOCTEXT("RangeRow", "Playback Range"))
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("RangeName", "Playback Range"))
+			.ToolTipText(LOCTEXT("RangeNameTooltip", "The frames Export bakes, the same as the timeline's green and red markers. The end frame is included."))
+		]
+		.ValueContent()
+		.MinDesiredWidth(250.0f)
+		.MaxDesiredWidth(0.0f)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+				[
+					MakeFrameBox(true, LOCTEXT("StartLabel", "Start"), LOCTEXT("StartTooltip", "First frame of the playback range."))
+				]
+				+ SHorizontalBox::Slot()
+				[
+					MakeFrameBox(false, LOCTEXT("EndLabel", "End"), LOCTEXT("EndTooltip", "Last frame of the playback range."))
+				]
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(0.0f, 3.0f, 0.0f, 0.0f)
+			[
+				SNew(STextBlock)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				.Text_Lambda([WeakSequence]()
+				{
+					if (!WeakSequence.IsValid() || !WeakSequence->GetMovieScene())
+					{
+						return FText::GetEmpty();
+					}
+					int32 Start = 0, End = 0;
+					WeakSequence->GetPlaybackFrames(Start, End);
+					const double Fps = WeakSequence->GetMovieScene()->GetDisplayRate().AsDecimal();
+					FNumberFormattingOptions Seconds;
+					Seconds.SetMinimumFractionalDigits(2).SetMaximumFractionalDigits(2);
+					return FText::Format(LOCTEXT("RangeLength", "{0} frames, {1} s at {2} fps"), End - Start, FText::AsNumber((End - Start) / Fps, &Seconds), FText::AsNumber(Fps));
+				})
+			]
+		];
+
+	Category.AddCustomRow(LOCTEXT("FitRow", "Fit Playback Range"))
+		.ValueContent()
+		.MinDesiredWidth(250.0f)
+		.MaxDesiredWidth(0.0f)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.Padding(0.0f, 0.0f, 4.0f, 0.0f)
+			[
+				SNew(SButton)
+				.Text(LOCTEXT("FitClips", "Fit to Clips"))
+				.ToolTipText(LOCTEXT("FitClipsTooltip", "Set the playback range to the start and end of the animation clips under the rig."))
+				.OnClicked_Lambda([WeakToolkit]()
+				{
+					if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+					{
+						Pinned->FitPlaybackRange(/*bToClips*/ true);
+					}
+					return FReply::Handled();
+				})
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			[
+				SNew(SButton)
+				.Text(LOCTEXT("FitKeys", "Fit to Keys"))
+				.ToolTipText(LOCTEXT("FitKeysTooltip", "Set the playback range from the first key to the last."))
+				.OnClicked_Lambda([WeakToolkit]()
+				{
+					if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+					{
+						Pinned->FitPlaybackRange(/*bToClips*/ false);
+					}
+					return FReply::Handled();
+				})
+			]
+		];
+
+	Category.AddCustomRow(LOCTEXT("LoopRow", "Loop Playback"))
+		.NameContent()
+		[
+			SNew(STextBlock)
+			.Font(IDetailLayoutBuilder::GetDetailFont())
+			.Text(LOCTEXT("LoopName", "Loop Playback"))
+		]
+		.ValueContent()
+		[
+			SNew(SCheckBox)
+			.ToolTipText(LOCTEXT("LoopTooltip", "Play the playback range over and over in the timeline (the same as the loop button under the timeline). This is only the preview: whether the exported animation loops is Export > Loop."))
+			.IsChecked_Lambda([WeakToolkit]()
+			{
+				const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin();
+				return Pinned.IsValid() && Pinned->IsLoopingPlayback() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([WeakToolkit](ECheckBoxState State)
+			{
+				if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+				{
+					Pinned->SetLoopingPlayback(State == ECheckBoxState::Checked);
 				}
 			})
 		];

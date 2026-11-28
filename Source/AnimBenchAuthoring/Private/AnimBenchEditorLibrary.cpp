@@ -2,6 +2,8 @@
 
 #include "AnimBenchEditorLibrary.h"
 
+#include "AnimBenchContentBrowser.h"
+#include "AnimBenchViewAids.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchRigList.h"
 #include "AnimBenchSequence.h"
@@ -168,6 +170,143 @@ bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence
 		return false;
 	}
 	return true;
+}
+
+bool UAnimBenchEditorLibrary::BakeClipsToRigKeys(UAnimBenchSequence* Sequence)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("BakeClipsToRigKeys: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
+		return false;
+	}
+	FText Error;
+	if (!Toolkit->BakeClipsToRigKeys(Error))
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("BakeClipsToRigKeys: %s"), *Error.ToString());
+		return false;
+	}
+	return true;
+}
+
+UAnimBenchSequence* UAnimBenchEditorLibrary::EditInAnimBench(UAnimSequenceBase* Animation)
+{
+	FText Error;
+	UAnimBenchSequence* NewSequence = AnimBenchContentBrowser::EditInAnimBench(Animation, Error);
+	if (!Error.IsEmpty())
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("EditInAnimBench: %s"), *Error.ToString());
+	}
+	return NewSequence;
+}
+
+int32 UAnimBenchEditorLibrary::CopyPose(UAnimBenchSequence* Sequence, bool bOnlySelected)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CopyPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return 0;
+	}
+	return Toolkit->CopyPose(bOnlySelected);
+}
+
+bool UAnimBenchEditorLibrary::PastePose(UAnimBenchSequence* Sequence, bool bMirrored)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("PastePose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	return Toolkit->PastePose(bMirrored);
+}
+
+bool UAnimBenchEditorLibrary::MirrorPose(UAnimBenchSequence* Sequence)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("MirrorPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	return Toolkit->MirrorPose();
+}
+
+namespace AnimBenchLibraryPrivate
+{
+	bool FitPlaybackRange(UAnimBenchSequence* Sequence, bool bToClips)
+	{
+		if (!Sequence)
+		{
+			return false;
+		}
+		if (FAnimBenchToolkit* Toolkit = FindOpenToolkit(Sequence))
+		{
+			return Toolkit->FitPlaybackRange(bToClips);
+		}
+		FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "FitRange", "Fit Playback Range"));
+		const bool bFitted = bToClips ? Sequence->FitPlaybackRangeToClips() : Sequence->FitPlaybackRangeToKeys();
+		if (!bFitted)
+		{
+			Transaction.Cancel();
+		}
+		return bFitted;
+	}
+}
+
+bool UAnimBenchEditorLibrary::FitPlaybackRangeToClips(UAnimBenchSequence* Sequence)
+{
+	return AnimBenchLibraryPrivate::FitPlaybackRange(Sequence, /*bToClips*/ true);
+}
+
+bool UAnimBenchEditorLibrary::FitPlaybackRangeToKeys(UAnimBenchSequence* Sequence)
+{
+	return AnimBenchLibraryPrivate::FitPlaybackRange(Sequence, /*bToClips*/ false);
+}
+
+bool UAnimBenchEditorLibrary::SetCurrentFrame(UAnimBenchSequence* Sequence, int32 Frame)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SetCurrentFrame: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	Toolkit->SetCurrentFrame(Frame);
+	return true;
+}
+
+int32 UAnimBenchEditorLibrary::GetCurrentFrame(UAnimBenchSequence* Sequence)
+{
+	const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	return Toolkit ? Toolkit->GetCurrentFrame() : 0;
+}
+
+void UAnimBenchEditorLibrary::SetOnionSkin(bool bShow, int32 GhostsBefore, int32 GhostsAfter, int32 FramesBetween)
+{
+	UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+	Settings->bShowOnionSkin = bShow;
+	Settings->GhostsBefore = FMath::Clamp(GhostsBefore, 0, 10);
+	Settings->GhostsAfter = FMath::Clamp(GhostsAfter, 0, 10);
+	Settings->GhostStep = FMath::Clamp(FramesBetween, 1, 60);
+	Settings->SaveConfig();
+}
+
+void UAnimBenchEditorLibrary::SetTrajectories(bool bShow)
+{
+	UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+	Settings->bShowTrajectories = bShow;
+	Settings->SaveConfig();
+}
+
+void UAnimBenchEditorLibrary::GetViewAidCounts(UAnimBenchSequence* Sequence, int32& OutGhosts, int32& OutTrajectoryPoints)
+{
+	OutGhosts = OutTrajectoryPoints = 0;
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		Toolkit->GetViewAidCounts(OutGhosts, OutTrajectoryPoints);
+	}
 }
 
 UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)

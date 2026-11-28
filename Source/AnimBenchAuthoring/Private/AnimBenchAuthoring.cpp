@@ -1,9 +1,11 @@
 // AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
 
+#include "AnimBenchContentBrowser.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchTimingTrackEditors.h"
 #include "ISequencerModule.h"
 #include "Modules/ModuleManager.h"
+#include "ToolMenus.h"
 
 DEFINE_LOG_CATEGORY(LogAnimBench);
 
@@ -21,10 +23,15 @@ public:
 		TrackEditorHandles.Add(Sequencer.RegisterTrackEditor(FOnCreateTrackEditor::CreateStatic(&FAnimBenchNotifyTrackEditor::Create)));
 		TrackEditorHandles.Add(Sequencer.RegisterTrackEditor(FOnCreateTrackEditor::CreateStatic(&FAnimBenchMarkerTrackEditor::CreateSyncMarkers)));
 		TrackEditorHandles.Add(Sequencer.RegisterTrackEditor(FOnCreateTrackEditor::CreateStatic(&FAnimBenchMarkerTrackEditor::CreateMontageSections)));
+
+		MenusStartupHandle = UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateStatic(&AnimBenchContentBrowser::RegisterMenus));
 	}
 
 	virtual void ShutdownModule() override
 	{
+		UToolMenus::UnRegisterStartupCallback(MenusStartupHandle);
+		AnimBenchContentBrowser::UnregisterMenus();
+
 		if (ISequencerModule* Sequencer = FModuleManager::GetModulePtr<ISequencerModule>("Sequencer"))
 		{
 			for (const FDelegateHandle& Handle : TrackEditorHandles)
@@ -37,6 +44,7 @@ public:
 
 private:
 	TArray<FDelegateHandle> TrackEditorHandles;
+	FDelegateHandle MenusStartupHandle;
 };
 
 IMPLEMENT_MODULE(FAnimBenchAuthoringModule, AnimBenchAuthoring);

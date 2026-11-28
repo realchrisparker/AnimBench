@@ -10,6 +10,7 @@
 
 class AActor;
 class FAnimBenchPreviewScene;
+class FAnimBenchViewAids;
 class IDetailsView;
 class ISequencer;
 class SAnimBenchViewport;
@@ -19,6 +20,7 @@ class UAnimMontage;
 class UAnimSequence;
 class UAnimSequenceBase;
 class UControlRig;
+class UControlRigPoseAsset;
 class UMovieSceneControlRigParameterSection;
 class UMovieSceneControlRigParameterTrack;
 struct FRigControlElement;
@@ -95,6 +97,42 @@ public:
 	 */
 	bool KeyPoseAndRemoveClips(FText& OutError);
 
+	/**
+	 * The same as KeyPoseAndRemoveClips on every frame of the playback range: the animation clips become rig keys (one per frame and
+	 * control), so a shipped animation can be edited key by key. One undoable step, with a progress bar on long ranges.
+	 */
+	bool BakeClipsToRigKeys(FText& OutError);
+
+	/**
+	 * Copies the pose of the selected controls (bOnlySelected) or of all controls to AnimBench's pose clipboard: the values they have at
+	 * the playhead. Returns how many controls were copied.
+	 */
+	int32 CopyPose(bool bOnlySelected);
+	/**
+	 * Pastes the copied pose at the playhead, keyed, as one undoable step. bMirrored pastes each left control's pose onto its right
+	 * counterpart and the other way round (names and axis from Unreal's Control Rig pose mirror settings). False when nothing was copied.
+	 */
+	bool PastePose(bool bMirrored);
+	/** Mirrors the whole pose at the playhead, left onto right and right onto left, keyed, as one undoable step. */
+	bool MirrorPose();
+	bool HasCopiedPose() const;
+
+	/** Moves the playhead to a timeline frame (display rate). */
+	void SetCurrentFrame(int32 Frame);
+	/** The playhead's timeline frame (display rate). */
+	int32 GetCurrentFrame() const;
+
+	/** How many onion skin ghosts are shown, and how many trajectory points are drawn (for scripts and tests). */
+	void GetViewAidCounts(int32& OutGhosts, int32& OutTrajectoryPoints) const;
+
+	/** Sets the playback range (the export range) in timeline frames, as one undoable step. */
+	void SetPlaybackFrames(int32 Start, int32 End);
+	/** Fits the playback range to the animation clips (bToClips) or to the keys, as one undoable step. False when there is none. */
+	bool FitPlaybackRange(bool bToClips);
+	/** Whether playing the timeline loops the playback range (Sequencer's loop setting, kept per user). */
+	bool IsLoopingPlayback() const;
+	void SetLoopingPlayback(bool bLoop);
+
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 	virtual void PostUndo(bool bSuccess) override;
@@ -125,10 +163,25 @@ private:
 	void ExtendToolbar();
 	/** The Base Animation toolbar menu: a picker of the animations that fit the character, and a way to remove the clips. */
 	TSharedRef<SWidget> MakeBaseAnimationMenu();
+	/** The Pose toolbar menu: Copy Pose, Paste Pose, Paste Pose Mirrored, Mirror Pose. */
+	TSharedRef<SWidget> MakePoseMenu();
+	/** The Onion Skin toolbar menu: onion skin on/off with ghost counts and spacing, and trajectories on/off. */
+	TSharedRef<SWidget> MakeOnionSkinMenu();
 	/** Every animation clip on the character, as one undoable step. */
 	void RemoveAllAnimationClips();
 	/** Every animation clip on the character. */
 	TArray<UMovieSceneSection*> GetAllAnimationClips() const;
+	/** Pastes Pose onto every keyable control that has a value in it (mirrored when asked), keyed at the playhead, as one undoable step. */
+	bool PasteFromPose(UControlRigPoseAsset& Pose, bool bMirrored, const FText& TransactionText);
+	/** Basic FK rig: the local transforms of the bones the keyable controls drive (all of them, or the selected ones). */
+	TMap<FName, FTransform> CaptureFKPose(bool bOnlySelected);
+	/**
+	 * Basic FK rig: poses each bone that has a value in Pose (with bMirrored, the value of its left/right counterpart, mirrored through
+	 * the reference pose) and keys those controls at the playhead, as one undoable step.
+	 */
+	bool PasteFKPose(const TMap<FName, FTransform>& Pose, bool bMirrored, const FText& TransactionText);
+	/** Keys the pose the clips give on each of Frames (tick resolution) onto the rig, then removes the clips, as one undoable step. */
+	bool KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError);
 	/** The character's Control Rig and the rig section keys go into (may be null), or null when there is no rig track. */
 	UControlRig* GetRigAndSection(UMovieSceneControlRigParameterSection*& OutSection) const;
 	/** Names of the controls that can be keyed: animatable, not masked out of the section, and (with bOnlySelected) selected. */
@@ -237,6 +290,19 @@ private:
 	TSharedPtr<SBox> TimelineBox;
 
 	TWeakObjectPtr<AActor> PreviewCharacter;
+
+	/** Onion skin and trajectories (see FAnimBenchViewAids). */
+	TUniquePtr<FAnimBenchViewAids> ViewAids;
+	friend class FAnimBenchViewAids;
+
+	/** The pose clipboard of Copy Pose / Paste Pose for rigs like CR_Mannequin_Body (Epic's pose asset, not saved anywhere). */
+	TObjectPtr<UControlRigPoseAsset> PoseClipboard;
+
+	/**
+	 * The pose clipboard for the basic FK rig: each copied bone's local transform as it looks (the animation underneath included).
+	 * FK controls sit in each bone's own axes, which Epic's pose mirroring does not handle, so the FK rig pastes and mirrors bone poses.
+	 */
+	TMap<FName, FTransform> FKPoseClipboard;
 
 	/** The sections that existed just before the current undo or redo. */
 	TArray<TWeakObjectPtr<UMovieSceneSection>> SectionsBeforeUndo;

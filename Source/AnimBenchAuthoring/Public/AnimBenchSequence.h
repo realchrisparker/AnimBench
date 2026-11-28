@@ -156,6 +156,18 @@ public:
 	/** Whether Animation can be a base animation (an animation clip) for the Preview Mesh: same or compatible skeleton, not a Montage. */
 	bool CanUseAsBaseAnimation(const FAssetData& Animation) const;
 
+	/** The playback range (what Export bakes) in timeline frames: OutStart is its first frame, OutEnd its last. */
+	void GetPlaybackFrames(int32& OutStart, int32& OutEnd) const;
+
+	/** Sets the playback range in timeline frames, from Start to End (End is at least Start + 1). Call it inside a transaction. */
+	void SetPlaybackFrames(int32 Start, int32 End);
+
+	/** Sets the playback range to the start and end of the character's animation clips. False (nothing changed) when there is none. */
+	bool FitPlaybackRangeToClips();
+
+	/** Sets the playback range from the character's first key to its last (rig, transform and other keyed tracks). False when there is none. */
+	bool FitPlaybackRangeToKeys();
+
 	/** Before ControlRig, only Control Rig Blueprints could be used. Moved to ControlRig on load. */
 	UPROPERTY()
 	TSoftClassPtr<UControlRig> ControlRigClass_DEPRECATED;

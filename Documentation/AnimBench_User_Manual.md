@@ -58,15 +58,19 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 ```
 
 - **Viewport:** the character with its Control Rig controls. The camera works as in other editor viewports (see [Posing and keying](#6-posing-and-keying)).
-- **Details:** the Preview Mesh and the Control Rig.
+- **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings.
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
-The toolbar has four AnimBench buttons:
+The toolbar has six AnimBench buttons:
 
 - **Frame Character** points the camera at the character.
 - **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
 - **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)).
+- **Pose** copies, pastes and mirrors poses.
+- **Onion Skin** shows ghosts of the character on nearby frames, and the paths of the selected controls.
 - **Export** bakes the animation into an Animation Sequence asset.
+
+**Playback** (Details panel): the **Playback Range** is the frames Export bakes, the same as the timeline's green and red markers; the line under it gives its length. **Fit to Clips** sets it to the animation clips, **Fit to Keys** from the first key to the last. **Loop Playback** makes the timeline play the range over and over (only the preview; whether the exported animation loops is **Export > Loop**).
 
 ## 5. Choosing the character and the Control Rig
 
@@ -133,6 +137,22 @@ A left drag without Alt is a box select, not a camera move, as in Epic's Control
 
 **Key Pose** (toolbar): keys the Control Rig at the playhead with the pose it has now, so the pose is held there. With controls selected it keys only those; with none selected it keys every control. Use it to block out key poses, or to lock a pose before you change the frames around it. It is one undo step.
 
+**Pose** (toolbar):
+
+- **Copy Pose** copies the pose at the playhead: of the selected controls, or of every control when none is selected.
+- **Paste Pose** pastes it at the playhead and keys it, so a pose can be repeated on another frame (a hold, a cycle's last frame).
+- **Paste Pose Mirrored** pastes it onto the other side: a left arm's pose goes onto the right arm, and the other way round. Copy one side, paste mirrored, and the character is symmetric.
+- **Mirror Pose** mirrors the whole pose at the playhead (left onto right and right onto left) and keys it.
+
+Each paste is one undo step. Left and right are matched by name, with the rules in **Project Settings > Engine > Animation > Mirroring** (`_l` and `_r`, `Left` and `Right`, and similar). Mirroring assumes the character's reference pose is symmetric, as it is for most characters. With the Basic FK rig, poses are pasted and mirrored as the character looks, so the animation underneath is included.
+
+**Onion Skin** (toolbar):
+
+- **Show Onion Skin** shows see-through copies of the character on frames before (blue) and after (green) the playhead. **Ghosts Before**, **Ghosts After** and **Frames Between** set how many and how far apart. Ghosts are hidden while the timeline plays.
+- **Show Trajectories** draws the path of each selected control across the playback range, with a dot on every frame; the white dot is the playhead. Use it to judge arcs and spacing.
+
+Both update shortly after you change a key, move the playhead or select controls (not during a drag), and are kept per user. On a long playback range, trajectories take a moment to work out after each change.
+
 **Keys and timing:** use the timeline as in any Sequencer: move, copy, paste and delete keys, change their interpolation, or edit them in the curve editor.
 
 ## 7. Animating on top of an existing animation
@@ -145,6 +165,10 @@ The Control Rig is always a **layer**. Its keys are added on top of whatever pla
 4. Pose the character with the Control Rig. Your keys offset the animation underneath. With no keys, the animation plays as it is, apart from what the rig itself does: some rigs nudge a few bones even without keys (the UE5 Mannequin's `CR_Mannequin_Body` moves the calves and feet slightly, exactly as it does in Epic's own Level Sequences). The Basic FK rig changes nothing.
 
 **Base Animation > Remove Animation Clips** takes every clip away again; the keys on the rig stay.
+
+**Edit in AnimBench** (Content Browser). Right-click an Animation Sequence and choose **Edit in AnimBench**. AnimBench creates an AnimBench Sequence next to it (`AB_<name>`, on the animation's preview mesh or another mesh made for its skeleton), puts the animation under the rig as its base, and opens it. Adjust it with the rig, then **Export**: by default that writes a new animation (`AS_<name>`); pick the original in the export dialog to replace it. Save the new AnimBench Sequence to keep your changes editable.
+
+**Editing a shipped animation key by key.** Layering (above) is usually the quickest way to change an animation: the clip stays as it is and your keys adjust it. To turn the animation into rig keys instead, choose **Base Animation > Bake Clips to Rig Keys**. Every frame of the playback range is keyed onto the Control Rig and the animation clips are removed, so you can edit any frame directly. It is one undo step; a long range shows a progress bar (a 43 frame walk takes about ten seconds). With the Basic FK rig the result matches the animation exactly; with a rig like `CR_Mannequin_Body` the knees can move slightly, as below. Keys the rig already had on those frames are replaced.
 
 **Starting from a pose in an animation.** Pick the animation with **Base Animation**, move the playhead to the frame you want, then choose **Base Animation > Key Pose and Remove Clips**. The pose at the playhead is keyed onto the Control Rig and the animation clips are removed, so the character keeps the pose as rig keys you can edit, save and export. It is one undo step.
 
@@ -193,7 +217,7 @@ Click **Export** in the toolbar. A save dialog opens:
 
 The export bakes everything the character does in the timeline: the animation clips underneath and the Control Rig layer on top. It uses the Preview Mesh's skeleton, and an existing asset you overwrite must use the same skeleton. The retarget source of the exported animation is set from the Preview Mesh, so it retargets correctly onto other characters.
 
-**What gets exported:** the timeline's **playback range**, the area between the green and red markers. Set the range to the length you want before exporting. AnimBench keeps the range where you put it; it does not resize it to fit your keys.
+**What gets exported:** the timeline's **playback range**, the area between the green and red markers (also shown and editable in the Details panel's **Playback** rows). Set the range to the length you want before exporting. AnimBench keeps the range where you put it; it does not resize it to fit your keys.
 
 A message appears when the export is done, with a link to the new asset in the Content Browser. **Save the exported animation** (it is created or changed, not saved).
 
@@ -248,6 +272,12 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_base_animation(sequence, animation)` | Same as the Base Animation button: the animation becomes the only clip under the rig, at frame 0, and the playback range is set to its length. The asset must have been opened in its AnimBench tab once. Undoable. |
 | `key_pose(sequence, only_selected=False)` | Same as the Key Pose button: keys the rig at the playhead with its current pose (all controls, or only the selected ones). Returns how many controls were keyed. The tab must be open. Undoable. |
 | `key_pose_and_remove_clips(sequence)` | Same as Base Animation > Key Pose and Remove Clips. The tab must be open. Undoable. |
+| `bake_clips_to_rig_keys(sequence)` | Same as Base Animation > Bake Clips to Rig Keys. The tab must be open. Undoable. |
+| `edit_in_anim_bench(animation)` | Same as Edit in AnimBench in the Content Browser: returns the new AnimBench Sequence (opened, not saved). |
+| `copy_pose(sequence, only_selected=False)`, `paste_pose(sequence, mirrored=False)`, `mirror_pose(sequence)` | Same as the Pose menu, at the playhead. The tab must be open. Pastes are undoable. |
+| `set_current_frame(sequence, frame)`, `get_current_frame(sequence)` | Move the playhead (timeline frames) or read where it is. The tab must be open. |
+| `fit_playback_range_to_clips(sequence)`, `fit_playback_range_to_keys(sequence)` | Same as Fit to Clips and Fit to Keys. Undoable. The playback range itself can be set with `unreal.MovieSceneSequenceExtensions.set_playback_start` and `set_playback_end`. |
+| `set_onion_skin(show, ghosts_before=2, ghosts_after=2, frames_between=5)`, `set_trajectories(show)` | Same as the Onion Skin menu (kept per user). |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
 | `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |
@@ -323,6 +353,8 @@ A rig made for one skeleton cannot drive another, so the Control Rig track was r
 - Epic's Anim Layers panel does not work with AnimBench Sequences (it is built for Level Sequences). Use the Animation track under the rig instead (see [section 7](#7-animating-on-top-of-an-existing-animation)).
 - Exporting is not an undo step.
 - Notifies do not play while you scrub or play the timeline in AnimBench (no sounds or effects); they show as items on the Notifies track and fire in the exported animation.
+- Onion skin ghosts are hidden while the timeline plays, and trajectories are drawn for up to 12 selected controls. The first time ghosts appear in an editor session, Unreal compiles their see-through material, so they can show plain for a moment.
+- Running several AnimBench Python calls in one go (one script, one editor tick) can put them in a single undo step: Sequencer finishes its own updates on the next tick.
 
 ---
 

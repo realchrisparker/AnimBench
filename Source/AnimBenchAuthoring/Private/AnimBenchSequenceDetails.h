@@ -6,6 +6,7 @@
 #include "IDetailCustomization.h"
 
 class FAnimBenchToolkit;
+class IDetailLayoutBuilder;
 class SWidget;
 class UAnimBenchSequence;
 
@@ -22,6 +23,8 @@ public:
 
 private:
 	static TSharedRef<SWidget> MakeRigMenu(TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence);
+	/** The Playback rows: the playback range in frames (the export range), Fit to Clips / Fit to Keys, and Loop Playback. */
+	static void AddPlaybackCategory(IDetailLayoutBuilder& DetailBuilder, TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence);
 
 	TWeakPtr<FAnimBenchToolkit> Toolkit;
 };

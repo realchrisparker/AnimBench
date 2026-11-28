@@ -14,6 +14,7 @@
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "UObject/MetaData.h"
+#include "AnimBenchViewAids.h"
 #include "AnimBenchViewportClient.h"
 #include "SAnimBenchViewport.h"
 
@@ -47,6 +48,7 @@
 #include "ISequencerModule.h"
 #include "IDetailsView.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/ScopedSlowTask.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "MovieScene.h"
@@ -60,11 +62,15 @@
 #include "ScopedTransaction.h"
 #include "Sections/MovieSceneSkeletalAnimationSection.h"
 #include "Sequencer/MovieSceneControlRigParameterSection.h"
+#include "Tools/ControlRigPose.h"
+#include "Tools/ControlRigPoseMirrorSettings.h"
+#include "Animation/MirrorDataTable.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "SequencerSettings.h"
 #include "Tracks/MovieSceneSkeletalAnimationTrack.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
 #include "Widgets/Docking/SDockTab.h"
+#include "Widgets/Input/SSpinBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/Text/STextBlock.h"
@@ -243,11 +249,13 @@ FAnimBenchToolkit::FAnimBenchToolkit()
 
 FAnimBenchToolkit::~FAnimBenchToolkit()
 {
+	ViewAids.Reset();
 }
 
 void FAnimBenchToolkit::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	Collector.AddReferencedObject(Sequence);
+	Collector.AddReferencedObject(PoseClipboard);
 }
 
 //------------------------------------------------------------------------------------------------
@@ -312,6 +320,19 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 	// The Sequencer needs the toolkit host (for the edit mode manager), so it is created once the host exists.
 	CreateSequencer();
 	SetupCharacter();
+
+	// Onion skin and trajectories, drawn by the viewport.
+	ViewAids = MakeUnique<FAnimBenchViewAids>(*this);
+	if (ViewportWidget.IsValid())
+	{
+		ViewportWidget->GetAnimBenchViewportClient()->ExtraDraw = [this](const FSceneView* View, FPrimitiveDrawInterface* PDI)
+		{
+			if (ViewAids)
+			{
+				ViewAids->Draw(View, PDI);
+			}
+		};
+	}
 
 	if (UTransBuffer* TransBuffer = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr)
 	{
@@ -1810,6 +1831,20 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("KeyPoseTooltip", "Key the Control Rig at the playhead with the pose it has now: the selected controls, or every control when none is selected."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.SetKeyAll"));
 
+			ToolbarBuilder.AddComboButton(
+				FUIAction(),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakePoseMenu),
+				LOCTEXT("PoseMenu", "Pose"),
+				LOCTEXT("PoseMenuTooltip", "Copy, paste and mirror poses."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy"));
+
+			ToolbarBuilder.AddComboButton(
+				FUIAction(),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeOnionSkinMenu),
+				LOCTEXT("OnionSkinMenu", "Onion Skin"),
+				LOCTEXT("OnionSkinMenuTooltip", "Onion skin (see-through copies of the character on frames around the playhead) and trajectories (the paths of the selected controls)."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.ToggleReferencePose"));
+
 			ToolbarBuilder.AddToolBarButton(
 				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::Export)),
 				NAME_None,
@@ -1818,6 +1853,140 @@ void FAnimBenchToolkit::ExtendToolbar()
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"));
 		}));
 	AddToolbarExtender(Extender);
+}
+
+void FAnimBenchToolkit::SetCurrentFrame(int32 Frame)
+{
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	if (Sequencer.IsValid() && MovieScene)
+	{
+		Sequencer->SetLocalTime(FFrameRate::TransformTime(FFrameTime(Frame), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()), ESnapTimeMode::STM_None);
+	}
+}
+
+int32 FAnimBenchToolkit::GetCurrentFrame() const
+{
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	if (!Sequencer.IsValid() || !MovieScene)
+	{
+		return 0;
+	}
+	return FFrameRate::TransformTime(Sequencer->GetLocalTime().Time, MovieScene->GetTickResolution(), MovieScene->GetDisplayRate()).RoundToFrame().Value;
+}
+
+void FAnimBenchToolkit::GetViewAidCounts(int32& OutGhosts, int32& OutTrajectoryPoints) const
+{
+	OutGhosts = ViewAids ? ViewAids->GetNumVisibleGhosts() : 0;
+	OutTrajectoryPoints = ViewAids ? ViewAids->GetNumTrajectoryPoints() : 0;
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakeOnionSkinMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ false, nullptr);
+	const auto Changed = [this]()
+	{
+		GetMutableDefault<UAnimBenchViewSettings>()->SaveConfig();
+		if (ViewAids)
+		{
+			ViewAids->MarkDirty();
+		}
+	};
+	const auto MakeCountBox = [Changed](int32 UAnimBenchViewSettings::* Member, int32 Min, int32 Max, const FText& Tooltip) -> TSharedRef<SWidget>
+	{
+		return SNew(SBox)
+			.WidthOverride(70.0f)
+			[
+				SNew(SSpinBox<int32>)
+				.MinValue(Min)
+				.MaxValue(Max)
+				.ToolTipText(Tooltip)
+				.Value_Lambda([Member]() { return GetDefault<UAnimBenchViewSettings>()->*Member; })
+				.OnValueChanged_Lambda([Member, Changed](int32 Value)
+				{
+					GetMutableDefault<UAnimBenchViewSettings>()->*Member = Value;
+					Changed();
+				})
+			];
+	};
+
+	MenuBuilder.BeginSection("OnionSkin", LOCTEXT("OnionSkinSection", "Onion skin"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("ShowOnionSkin", "Show Onion Skin"),
+		LOCTEXT("ShowOnionSkinTooltip", "Show see-through copies of the character on frames before (blue) and after (green) the playhead."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([Changed]()
+			{
+				UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+				Settings->bShowOnionSkin = !Settings->bShowOnionSkin;
+				Changed();
+			}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([]() { return GetDefault<UAnimBenchViewSettings>()->bShowOnionSkin; })),
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton);
+	MenuBuilder.AddWidget(MakeCountBox(&UAnimBenchViewSettings::GhostsBefore, 0, 10, LOCTEXT("BeforeTooltip", "How many ghosts before the playhead.")), LOCTEXT("GhostsBefore", "Ghosts Before"));
+	MenuBuilder.AddWidget(MakeCountBox(&UAnimBenchViewSettings::GhostsAfter, 0, 10, LOCTEXT("AfterTooltip", "How many ghosts after the playhead.")), LOCTEXT("GhostsAfter", "Ghosts After"));
+	MenuBuilder.AddWidget(MakeCountBox(&UAnimBenchViewSettings::GhostStep, 1, 60, LOCTEXT("StepTooltip", "Frames between ghosts.")), LOCTEXT("GhostStep", "Frames Between"));
+	MenuBuilder.EndSection();
+
+	MenuBuilder.BeginSection("Trajectories", LOCTEXT("TrajectoriesSection", "Trajectories"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("ShowTrajectories", "Show Trajectories"),
+		LOCTEXT("ShowTrajectoriesTooltip", "Draw the path of each selected control across the playback range, with a dot on every frame. The white dot is the playhead."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateLambda([Changed]()
+			{
+				UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+				Settings->bShowTrajectories = !Settings->bShowTrajectories;
+				Changed();
+			}),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateLambda([]() { return GetDefault<UAnimBenchViewSettings>()->bShowTrajectories; })),
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton);
+	MenuBuilder.EndSection();
+	return MenuBuilder.MakeWidget();
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakePoseMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
+	const auto AnySelected = [this]()
+	{
+		UMovieSceneControlRigParameterSection* Section = nullptr;
+		const UControlRig* ControlRig = GetRigAndSection(Section);
+		return ControlRig && !ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control).IsEmpty();
+	};
+
+	MenuBuilder.BeginSection("Pose", LOCTEXT("PoseSection", "Pose at the playhead"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("CopyPose", "Copy Pose"),
+		LOCTEXT("CopyPoseTooltip", "Copy the pose of the selected controls, or of every control when none is selected."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy"),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this, AnySelected]() { CopyPose(AnySelected()); })));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("PastePoseEntry", "Paste Pose"),
+		LOCTEXT("PastePoseTooltip", "Paste the copied pose at the playhead and key it."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste"),
+		FUIAction(
+			FExecuteAction::CreateSPLambda(this, [this]() { PastePose(/*bMirrored*/ false); }),
+			FCanExecuteAction::CreateSP(this, &FAnimBenchToolkit::HasCopiedPose)));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("PastePoseMirroredEntry", "Paste Pose Mirrored"),
+		LOCTEXT("PastePoseMirroredTooltip", "Paste the copied pose onto the other side and key it: a left arm's pose goes onto the right arm, and the other way round."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste"),
+		FUIAction(
+			FExecuteAction::CreateSPLambda(this, [this]() { PastePose(/*bMirrored*/ true); }),
+			FCanExecuteAction::CreateSP(this, &FAnimBenchToolkit::HasCopiedPose)));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("MirrorPoseEntry", "Mirror Pose"),
+		LOCTEXT("MirrorPoseTooltip", "Mirror the whole pose at the playhead (left onto right and right onto left) and key it. Left and right are matched by name, with the rules in Project Settings > Engine > Animation > Mirroring (_l and _r, Left and Right, and similar by default)."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Refresh"),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { MirrorPose(); })));
+	MenuBuilder.EndSection();
+	return MenuBuilder.MakeWidget();
 }
 
 TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
@@ -1890,6 +2059,18 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 			{
 				FText Error;
 				if (!KeyPoseAndRemoveClips(Error))
+				{
+					AnimBenchToolkitPrivate::ShowToast(Error, false);
+				}
+			})));
+		MenuBuilder.AddMenuEntry(
+			LOCTEXT("BakeClipsEntry", "Bake Clips to Rig Keys"),
+			LOCTEXT("BakeClipsTooltip", "Key the pose on every frame of the playback range onto the Control Rig, then remove the animation clips. The animation becomes rig keys you can edit one by one. Keys the rig already had are replaced on those frames."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.SetKeyAll"),
+			FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
+			{
+				FText Error;
+				if (!BakeClipsToRigKeys(Error))
 				{
 					AnimBenchToolkitPrivate::ShowToast(Error, false);
 				}
@@ -2037,6 +2218,33 @@ int32 FAnimBenchToolkit::KeyPose(bool bOnlySelected)
 
 bool FAnimBenchToolkit::KeyPoseAndRemoveClips(FText& OutError)
 {
+	if (!Sequencer.IsValid())
+	{
+		return false;
+	}
+	return KeyClipsOntoRig({ Sequencer->GetLocalTime().Time.RoundToFrame() }, LOCTEXT("KeyPoseAndRemoveClips", "Key Pose and Remove Clips"), OutError);
+}
+
+bool FAnimBenchToolkit::BakeClipsToRigKeys(FText& OutError)
+{
+	if (!Sequencer.IsValid())
+	{
+		return false;
+	}
+	// Every timeline frame of the playback range, its last frame included (Export bakes it too).
+	int32 StartFrame = 0, EndFrame = 0;
+	Sequence->GetPlaybackFrames(StartFrame, EndFrame);
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	TArray<FFrameNumber> Frames;
+	for (int32 Frame = StartFrame; Frame <= EndFrame; ++Frame)
+	{
+		Frames.Add(FFrameRate::TransformTime(FFrameTime(Frame), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame());
+	}
+	return KeyClipsOntoRig(Frames, LOCTEXT("BakeClipsToRigKeys", "Bake Clips to Rig Keys"), OutError);
+}
+
+bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError)
+{
 	const TArray<UMovieSceneSection*> Clips = GetAllAnimationClips();
 	if (Clips.IsEmpty())
 	{
@@ -2045,7 +2253,7 @@ bool FAnimBenchToolkit::KeyPoseAndRemoveClips(FText& OutError)
 	}
 	UMovieSceneControlRigParameterSection* Section = nullptr;
 	UControlRig* ControlRig = GetRigAndSection(Section);
-	if (!ControlRig || !Sequencer.IsValid())
+	if (!ControlRig || !Sequencer.IsValid() || Frames.IsEmpty())
 	{
 		OutError = LOCTEXT("KeepPoseNoRig", "The character has no Control Rig to key the pose on.");
 		return false;
@@ -2061,75 +2269,382 @@ bool FAnimBenchToolkit::KeyPoseAndRemoveClips(FText& OutError)
 
 	// The rig adds each key to what comes from underneath: Output = Key * Underneath. With the clips gone the underneath changes,
 	// so the key that gives the same output is Before * After^-1 * Key, for each FK control and each layered rig's channel. A
-	// layered rig's transform controls are put back where they were instead (their global transforms), parents first, the way a
-	// gizmo drag sets them: the rig solves again after each one, so its children start from the right place.
+	// layered rig's transform controls are put back where they were instead (their global transforms), the way a gizmo drag sets
+	// them: the rig solves again after each one, so its children start from the right place.
 	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
-	EvaluateCharacterNow();
-	const TMap<FName, FTransform> Before = CaptureRigOutput(*ControlRig, Controls);
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	// A 43 frame walk takes about ten seconds on the FK rig, so long bakes show a progress bar.
+	FScopedSlowTask Progress(Frames.Num() * 2.0f, TransactionText);
+	Progress.MakeDialogDelayed(1.0f);
 
-	const FScopedTransaction Transaction(LOCTEXT("KeyPoseAndRemoveClips", "Key Pose and Remove Clips"));
+	// What the rig produces on each frame with the clips.
+	TArray<TMap<FName, FTransform>> Before;
+	Before.Reserve(Frames.Num());
+	for (const FFrameNumber& Frame : Frames)
+	{
+		Progress.EnterProgressFrame();
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Frame), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		Before.Add(CaptureRigOutput(*ControlRig, Controls));
+	}
+
+	const FScopedTransaction Transaction(TransactionText);
 	Sequence->GetMovieScene()->Modify();
 	RemoveAnimationClips(Clips);
 	Sequencer->RestorePreAnimatedState();
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
-	EvaluateCharacterNow();
-	const TMap<FName, FTransform> After = CaptureRigOutput(*ControlRig, Controls);
-
 	if (Section)
 	{
 		Section->Modify();
 	}
+
+	// Each control is set with "always key", the way a gizmo drag keys it.
 	const FRigControlModifiedContext Context(EControlRigSetKey::Always);
-	TArray<FName> PlacedControls;
-	for (const FName& Name : Controls)
-	{
-		const FRigControlElement* Control = ControlRig->GetHierarchy()->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
-		const FTransform* BeforeTransform = Before.Find(Name);
-		const FTransform* AfterTransform = After.Find(Name);
-		if (!Control || !BeforeTransform || !AfterTransform)
-		{
-			continue;
-		}
-		if (!bFKRig && AnimBenchToolkitPrivate::IsTransformControl(*Control))
-		{
-			PlacedControls.Add(Name);
-			continue;
-		}
-		const ERigControlType Type = Control->Settings.ControlType;
-		const ERigControlAxis Axis = Control->Settings.PrimaryAxis;
-		const FTransform Key = ControlRig->GetControlValue(Name).GetAsTransform(Type, Axis);
-		FTransform NewKey = (*BeforeTransform) * AfterTransform->Inverse() * Key;
-		NewKey.NormalizeRotation();
-
-		FRigControlValue Value;
-		Value.SetFromTransform(NewKey, Type, Axis);
-		ControlRig->SetControlValueImpl(Name, Value, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
-	}
-
-	// Placing a control moves the controls under it, and the rig does not list its controls parents first, so go over them again
-	// until none has moved (a key at the same frame is replaced, not added).
 	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
-	for (int32 Pass = 0; Pass < 4 && !PlacedControls.IsEmpty(); ++Pass)
+	for (int32 FrameIndex = 0; FrameIndex < Frames.Num(); ++FrameIndex)
 	{
-		bool bMovedAny = false;
-		for (const FName& Name : PlacedControls)
+		Progress.EnterProgressFrame();
+
+		// What is already keyed (on earlier frames too) is part of "After".
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Frames[FrameIndex]), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		const TMap<FName, FTransform>& FrameBefore = Before[FrameIndex];
+		const TMap<FName, FTransform> After = CaptureRigOutput(*ControlRig, Controls);
+
+		TArray<FName> PlacedControls;
+		for (const FName& Name : Controls)
 		{
-			const FTransform& Target = Before.FindChecked(Name);
-			const FTransform Current = Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(FRigElementKey(Name, ERigElementType::Control)));
-			if (Pass > 0 && Current.Equals(Target, 0.01))
+			const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+			const FTransform* BeforeTransform = FrameBefore.Find(Name);
+			const FTransform* AfterTransform = After.Find(Name);
+			if (!Control || !BeforeTransform || !AfterTransform)
 			{
 				continue;
 			}
-			ControlRig->SetControlGlobalTransform(Name, Target, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
-			bMovedAny = true;
+			if (!bFKRig && AnimBenchToolkitPrivate::IsTransformControl(*Control))
+			{
+				PlacedControls.Add(Name);
+				continue;
+			}
+			const ERigControlType Type = Control->Settings.ControlType;
+			const ERigControlAxis Axis = Control->Settings.PrimaryAxis;
+			const FTransform Key = ControlRig->GetControlValue(Name).GetAsTransform(Type, Axis);
+			FTransform NewKey = (*BeforeTransform) * AfterTransform->Inverse() * Key;
+			NewKey.NormalizeRotation();
+
+			FRigControlValue Value;
+			Value.SetFromTransform(NewKey, Type, Axis);
+			ControlRig->SetControlValueImpl(Name, Value, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
 		}
-		if (!bMovedAny)
+
+		// Placing a control moves the controls under it, and the rig does not list its controls parents first, so go over them again
+		// until none has moved (a key at the same frame is replaced, not added). The rig solves after each one.
+		for (int32 Pass = 0; Pass < 4 && !PlacedControls.IsEmpty(); ++Pass)
 		{
-			break;
+			bool bMovedAny = false;
+			for (const FName& Name : PlacedControls)
+			{
+				const FTransform& Target = FrameBefore.FindChecked(Name);
+				const FTransform Current = Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(FRigElementKey(Name, ERigElementType::Control)));
+				if (Pass > 0 && Current.Equals(Target, 0.01))
+				{
+					continue;
+				}
+				ControlRig->SetControlGlobalTransform(Name, Target, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+				bMovedAny = true;
+			}
+			if (!bMovedAny)
+			{
+				break;
+			}
 		}
 	}
+
+	Sequencer->SetLocalTimeDirectly(SavedTime);
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
 	return true;
+}
+
+int32 FAnimBenchToolkit::CopyPose(bool bOnlySelected)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		return 0;
+	}
+	if (ControlRig->IsA<UFKControlRig>())
+	{
+		FKPoseClipboard = CaptureFKPose(bOnlySelected);
+		return FKPoseClipboard.Num();
+	}
+	if (!PoseClipboard)
+	{
+		PoseClipboard = NewObject<UControlRigPoseAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+	}
+	PoseClipboard->SavePose(ControlRig, /*bUseAll*/ !bOnlySelected);
+	return PoseClipboard->Pose.CopyOfControls.Num();
+}
+
+bool FAnimBenchToolkit::HasCopiedPose() const
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	const UControlRig* ControlRig = GetRigAndSection(Section);
+	if (ControlRig && ControlRig->IsA<UFKControlRig>())
+	{
+		return !FKPoseClipboard.IsEmpty();
+	}
+	return PoseClipboard && !PoseClipboard->Pose.CopyOfControls.IsEmpty();
+}
+
+bool FAnimBenchToolkit::PastePose(bool bMirrored)
+{
+	if (!HasCopiedPose())
+	{
+		return false;
+	}
+	const FText Text = bMirrored ? LOCTEXT("PastePoseMirrored", "Paste Pose Mirrored") : LOCTEXT("PastePose", "Paste Pose");
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	const UControlRig* ControlRig = GetRigAndSection(Section);
+	if (ControlRig && ControlRig->IsA<UFKControlRig>())
+	{
+		return PasteFKPose(FKPoseClipboard, bMirrored, Text);
+	}
+	return PasteFromPose(*PoseClipboard, bMirrored, Text);
+}
+
+bool FAnimBenchToolkit::MirrorPose()
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		return false;
+	}
+	// A pose of its own, so the clipboard keeps what the user copied.
+	if (ControlRig->IsA<UFKControlRig>())
+	{
+		return PasteFKPose(CaptureFKPose(/*bOnlySelected*/ false), /*bMirrored*/ true, LOCTEXT("MirrorPose", "Mirror Pose"));
+	}
+	UControlRigPoseAsset* WholePose = NewObject<UControlRigPoseAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+	WholePose->SavePose(ControlRig, /*bUseAll*/ true);
+	return PasteFromPose(*WholePose, /*bMirrored*/ true, LOCTEXT("MirrorPose", "Mirror Pose"));
+}
+
+TMap<FName, FTransform> FAnimBenchToolkit::CaptureFKPose(bool bOnlySelected)
+{
+	TMap<FName, FTransform> Pose;
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		return Pose;
+	}
+	EvaluateCharacterNow();
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	for (const FName& Control : GetKeyableControls(*ControlRig, Section, bOnlySelected))
+	{
+		const FName Bone = UFKControlRig::GetControlTargetName(Control, ERigElementType::Bone);
+		const int32 BoneIndex = Hierarchy->GetIndex(FRigElementKey(Bone, ERigElementType::Bone));
+		if (BoneIndex != INDEX_NONE)
+		{
+			Pose.Add(Bone, Hierarchy->GetLocalTransform(BoneIndex));
+		}
+	}
+	return Pose;
+}
+
+bool FAnimBenchToolkit::PasteFKPose(const TMap<FName, FTransform>& Pose, bool bMirrored, const FText& TransactionText)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	URigHierarchy* Hierarchy = ControlRig ? ControlRig->GetHierarchy() : nullptr;
+	URigHierarchyController* Controller = Hierarchy ? Hierarchy->GetController(/*bCreateIfNeeded*/ true) : nullptr;
+	if (!Controller || !Section || Pose.IsEmpty() || !Sequencer.IsValid())
+	{
+		return false;
+	}
+	EvaluateCharacterNow();
+
+	TEnumAsByte<EAxis::Type> MirrorAxis = EAxis::X;
+	if (const UControlRigPoseMirrorSettings* MirrorSettings = GetDefault<UControlRigPoseMirrorSettings>())
+	{
+		MirrorAxis = MirrorSettings->MirrorAxis;
+	}
+	const auto Reflect = [MirrorAxis](const FQuat& Q)
+	{
+		// A rotation mirrored across the plane facing MirrorAxis: the axis component along it stays, the other two flip.
+		return MirrorAxis == EAxis::X ? FQuat(Q.X, -Q.Y, -Q.Z, Q.W) : MirrorAxis == EAxis::Y ? FQuat(-Q.X, Q.Y, -Q.Z, Q.W) : FQuat(-Q.X, -Q.Y, Q.Z, Q.W);
+	};
+	const auto ReflectVector = [MirrorAxis](FVector V)
+	{
+		V[MirrorAxis == EAxis::X ? 0 : MirrorAxis == EAxis::Y ? 1 : 2] *= -1.0;
+		return V;
+	};
+	const auto RefLocal = [Hierarchy](const FName& Bone)
+	{
+		return Hierarchy->GetInitialLocalTransform(FRigElementKey(Bone, ERigElementType::Bone));
+	};
+	const auto RefParentRotation = [Hierarchy](const FName& Bone)
+	{
+		return Hierarchy->GetParentTransform(FRigElementKey(Bone, ERigElementType::Bone), /*bInitial*/ true).GetRotation();
+	};
+
+	// Mirroring through the reference pose: the source bone's change from its reference pose, in the mesh's axes, is reflected across
+	// the mirror plane and applied to the target bone's reference pose. That works whatever axes the skeleton's bones use, as long as
+	// the reference pose is symmetric.
+	const auto MirroredLocal = [&](const FName& Target, const FName& Source, const FTransform& SourceLocal)
+	{
+		const FQuat SourceParent = RefParentRotation(Source);
+		const FQuat TargetParent = RefParentRotation(Target);
+		const FTransform SourceRef = RefLocal(Source);
+		const FTransform TargetRef = RefLocal(Target);
+		const FQuat Change = SourceParent * (SourceLocal.GetRotation() * SourceRef.GetRotation().Inverse()) * SourceParent.Inverse();
+		const FQuat Rotation = (TargetParent.Inverse() * Reflect(Change) * TargetParent * TargetRef.GetRotation()).GetNormalized();
+		const FVector Offset = ReflectVector(SourceParent.RotateVector(SourceLocal.GetTranslation() - SourceRef.GetTranslation()));
+		return FTransform(Rotation, TargetRef.GetTranslation() + TargetParent.UnrotateVector(Offset), SourceLocal.GetScale3D());
+	};
+
+	// The bone pose each control should give.
+	TMap<FName, FTransform> Targets;
+	for (const FName& Control : GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false))
+	{
+		const FName Bone = UFKControlRig::GetControlTargetName(Control, ERigElementType::Bone);
+		FName Source = Bone;
+		if (bMirrored)
+		{
+			const FName MirrorName = UMirrorDataTable::GetSettingsMirrorName(Bone);
+			Source = MirrorName.IsNone() ? Bone : MirrorName;
+		}
+		if (const FTransform* SourceLocal = Pose.Find(Source))
+		{
+			Targets.Add(Control, bMirrored ? MirroredLocal(Bone, Source, *SourceLocal) : *SourceLocal);
+		}
+	}
+	if (Targets.IsEmpty())
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(TransactionText);
+	ControlRig->Modify();
+	Section->Modify();
+
+	// The FK rig adds each control's value to the bone underneath: Bone = Value * Underneath, so the value that gives the target is
+	// Target * Current^-1 * Value.
+	const FRigControlModifiedContext Context(EControlRigSetKey::Never);
+	TArray<FRigElementKey> TargetKeys;
+	for (const TPair<FName, FTransform>& Pair : Targets)
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Pair.Key, ERigElementType::Control));
+		const int32 BoneIndex = Hierarchy->GetIndex(FRigElementKey(UFKControlRig::GetControlTargetName(Pair.Key, ERigElementType::Bone), ERigElementType::Bone));
+		if (!Control || BoneIndex == INDEX_NONE)
+		{
+			continue;
+		}
+		const FTransform Current = Hierarchy->GetLocalTransform(BoneIndex);
+		const FTransform Value = ControlRig->GetControlValue(Pair.Key).GetAsTransform(Control->Settings.ControlType, Control->Settings.PrimaryAxis);
+		FTransform NewValue = Pair.Value * Current.Inverse() * Value;
+		NewValue.NormalizeRotation();
+		FRigControlValue RigValue;
+		RigValue.SetFromTransform(NewValue, Control->Settings.ControlType, Control->Settings.PrimaryAxis);
+		ControlRig->SetControlValueImpl(Pair.Key, RigValue, /*bNotify*/ false, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+		TargetKeys.Add(Control->GetKey());
+	}
+	ControlRig->Evaluate_AnyThread();
+
+	// Key only the pasted controls: select them for the record, then give the user their selection back.
+	const TArray<FRigElementKey> UserSelection = Hierarchy->GetSelectedKeys(ERigElementType::Control);
+	Controller->SetSelection(TargetKeys, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+	Section->RecordControlRigKey(Sequencer->GetLocalTime().Time.RoundToFrame(), /*bSetDefault*/ false, Sequencer->GetSequencerSettings()->GetKeyInterpolation(), /*bOntoSelectedControls*/ true);
+	Controller->SetSelection(UserSelection, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	return true;
+}
+
+bool FAnimBenchToolkit::PasteFromPose(UControlRigPoseAsset& Pose, bool bMirrored, const FText& TransactionText)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	URigHierarchy* Hierarchy = ControlRig ? ControlRig->GetHierarchy() : nullptr;
+	URigHierarchyController* Controller = Hierarchy ? Hierarchy->GetController(/*bCreateIfNeeded*/ true) : nullptr;
+	if (!Controller)
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(TransactionText);
+	ControlRig->Modify();
+	if (Section)
+	{
+		Section->Modify();
+	}
+
+	// Epic's pose paste only sets the selected controls. Select every keyable control for the paste (controls the pose has no value
+	// for are skipped), then give the user their selection back.
+	const TArray<FRigElementKey> UserSelection = Hierarchy->GetSelectedKeys(ERigElementType::Control);
+	TArray<FRigElementKey> AllControls;
+	for (const FName& Name : GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false))
+	{
+		AllControls.Add(FRigElementKey(Name, ERigElementType::Control));
+	}
+	Controller->SetSelection(AllControls, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+	Pose.PastePose(ControlRig, /*bDoKey*/ true, bMirrored);
+	Controller->SetSelection(UserSelection, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	}
+	return true;
+}
+
+void FAnimBenchToolkit::SetPlaybackFrames(int32 Start, int32 End)
+{
+	int32 OldStart = 0, OldEnd = 0;
+	Sequence->GetPlaybackFrames(OldStart, OldEnd);
+	if (Start == OldStart && FMath::Max(End, Start + 1) == OldEnd)
+	{
+		return;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetPlaybackRange", "Set Playback Range"));
+	Sequence->SetPlaybackFrames(Start, End);
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	}
+}
+
+bool FAnimBenchToolkit::FitPlaybackRange(bool bToClips)
+{
+	FScopedTransaction Transaction(bToClips ? LOCTEXT("FitRangeToClips", "Fit Playback Range to Clips") : LOCTEXT("FitRangeToKeys", "Fit Playback Range to Keys"));
+	const bool bFitted = bToClips ? Sequence->FitPlaybackRangeToClips() : Sequence->FitPlaybackRangeToKeys();
+	if (!bFitted)
+	{
+		Transaction.Cancel();
+		AnimBenchToolkitPrivate::ShowToast(bToClips ? LOCTEXT("NoClipsToFit", "There are no animation clips to fit the playback range to.") : LOCTEXT("NoKeysToFit", "There are no keys to fit the playback range to."), false);
+		return false;
+	}
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	}
+	return true;
+}
+
+bool FAnimBenchToolkit::IsLoopingPlayback() const
+{
+	const USequencerSettings* Settings = Sequencer.IsValid() ? Sequencer->GetSequencerSettings() : nullptr;
+	return Settings && Settings->GetLoopMode() != ESequencerLoopMode::SLM_NoLoop;
+}
+
+void FAnimBenchToolkit::SetLoopingPlayback(bool bLoop)
+{
+	if (USequencerSettings* Settings = Sequencer.IsValid() ? Sequencer->GetSequencerSettings() : nullptr)
+	{
+		Settings->SetLoopMode(bLoop ? ESequencerLoopMode::SLM_Loop : ESequencerLoopMode::SLM_NoLoop);
+	}
 }
 
 void FAnimBenchToolkit::RemoveAllAnimationClips()
@@ -2280,6 +2795,9 @@ void FAnimBenchToolkit::OnClose()
 		TransBuffer->OnBeforeRedoUndo().Remove(BeforeUndoRedoHandle);
 	}
 	BeforeUndoRedoHandle.Reset();
+
+	// The onion skin and trajectories use Sequencer and the preview scene, so they go first.
+	ViewAids.Reset();
 
 	// Stop Sequencer first: it holds the Control Rig and the character.
 	if (Sequencer.IsValid())
