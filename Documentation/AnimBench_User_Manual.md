@@ -61,12 +61,13 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 - **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings.
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
-The toolbar has six AnimBench buttons:
+The toolbar has these AnimBench tools:
 
 - **Frame Character** points the camera at the character.
 - **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
 - **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)).
 - **Pose** copies, pastes and mirrors poses.
+- **Tween** and its slider make in-between poses from the keys around the playhead.
 - **Onion Skin** shows ghosts of the character on nearby frames, and the paths of the selected controls.
 - **Export** bakes the animation into an Animation Sequence asset.
 
@@ -131,7 +132,7 @@ Rigs made for a character are not affected; they have their own designed control
 - Middle drag: pan.
 - Mouse wheel: zoom.
 - **Frame Character** (toolbar): point the camera at the character again.
-- **Orthographic views** (the viewport's **Perspective** menu): the character faces forward (+X), as a character does in a level, so **Front** shows its front and **Back** its back. **Left** and **Right** follow Epic's naming: Left is the view from your left as you face the character, so it shows the character's right side.
+- **Orthographic views** (the viewport's **Perspective** menu): the character stands at the origin facing +Y, the way skeletal meshes are modelled, as in Unreal's own animation and Control Rig editors. The view names are world directions, so **Left** shows the character's front, **Right** its back, and **Front** and **Back** its sides. (The mesh is not turned to face +X as in a level: Epic's Control Rig controls are only drawn in the right place on an unturned mesh outside the level editor.)
 
 A left drag without Alt is a box select, not a camera move, as in Epic's Control Rig editor. You can turn this off with Epic's Control Rig Editor setting **Left Mouse Drag Does Marquee** (search for it in **Edit > Editor Preferences**).
 
@@ -146,6 +147,24 @@ A left drag without Alt is a box select, not a camera move, as in Epic's Control
 
 Each paste is one undo step. Left and right are matched by name, with the rules in **Project Settings > Engine > Animation > Mirroring** (`_l` and `_r`, `Left` and `Right`, and similar). Mirroring assumes the character's reference pose is symmetric, as it is for most characters. With the Basic FK rig, poses are pasted and mirrored as the character looks, so the animation underneath is included.
 
+**Tween** (toolbar): makes in-between poses. Key the main poses of a move, put the playhead on a frame between two of them, and drag the slider. The pose at the playhead changes as you drag and is keyed. It works on the selected controls, or on every control when none is selected, and each drag is one undo step. The slider is Epic's tween slider, the same one Animation mode has in the level editor. Pick the tool from the **Tween** menu:
+
+| Tool | Slider left (-100 %) | Middle (0) | Slider right (+100 %) |
+| --- | --- | --- | --- |
+| **Tween** | the pose of the key before | halfway between the keys | the pose of the key after |
+| **Blend Neighbor** | moves the pose toward the key before | no change | moves it toward the key after |
+| **Push / Pull** | softens the pose toward the halfway pose | no change | exaggerates it away from the halfway pose |
+| **Blend Ease** | like Blend Neighbor, with an ease (S-curve) falloff | no change | |
+| **Move Relative** | shifts the pose toward the key before | no change | shifts it toward the key after |
+| **Smooth / Rough** | evens the pose out between its neighbours | no change | sharpens the change |
+| **Blend to Copied Pose** | moves away from the copied pose | no change | the pose copied with **Pose > Copy Pose** |
+
+- "The key before" and "the key after" are each control's nearest keys on either side of the playhead. A control without a key on both sides is left alone. With none at all, a message says so.
+- The button after the slider (or Ctrl+U) turns on **overshoot**, which doubles the range to ±200 %: for example, a Tween slightly past the next key adds overshoot to a move.
+- Shortcuts, with the viewport focused: **End** and **Home** move the slider fully right or left. **Shift+End** and **Shift+Home** move it a quarter. Hold **U** and move the mouse to drag the slider without reaching for it, and **Shift+U** picks the next tool.
+- The tools blend each control's values, the way Epic's own tweening does. The values come from the Control Rig's own keys. With a base animation under the rig, the tween blends your layer on top of the animation, which keeps playing underneath.
+- To tween keys you select in the curves, use the slider in **Sequencer Curves**. Open it with the timeline's Curve Editor button. Epic's version there also has **Time Offset**, and it works on several selected keys at once, for example to smooth jittery mocap with Smooth / Rough.
+
 **Onion Skin** (toolbar):
 
 - **Show Onion Skin** shows see-through copies of the character on frames before (blue) and after (green) the playhead. **Ghosts Before**, **Ghosts After** and **Frames Between** set how many and how far apart. Ghosts are hidden while the timeline plays.
@@ -153,7 +172,7 @@ Each paste is one undo step. Left and right are matched by name, with the rules 
 
 Both update shortly after you change a key, move the playhead or select controls (not during a drag), and are kept per user. On a long playback range, trajectories take a moment to work out after each change.
 
-**Keys and timing:** use the timeline as in any Sequencer: move, copy, paste and delete keys, change their interpolation, or edit them in the curve editor.
+**Keys and timing:** use the timeline as in any Sequencer: move, copy, paste and delete keys, change their interpolation, or edit them in the curve editor (the timeline's Curve Editor button opens **Sequencer Curves** in its own window).
 
 ## 7. Animating on top of an existing animation
 
@@ -161,10 +180,12 @@ The Control Rig is always a **layer**. Its keys are added on top of whatever pla
 
 1. Click **Base Animation** in the toolbar.
 2. Pick the animation to build on. The list shows only animations made for the Preview Mesh's skeleton (or a compatible one); type in the search box to narrow it down.
-3. The animation is placed under the Control Rig at frame 0, and the playback range (what Export bakes) is set to its length. It replaces the animation clips that were there. Undo puts them back.
+3. The animation is placed under the Control Rig at frame 0, and the playback range (what Export bakes) is set to its length. It replaces the animation clips that were there. The playhead stays on its frame (unless that frame is outside the new range). Undo puts everything back.
 4. Pose the character with the Control Rig. Your keys offset the animation underneath. With no keys, the animation plays as it is, apart from what the rig itself does: some rigs nudge a few bones even without keys (the UE5 Mannequin's `CR_Mannequin_Body` moves the calves and feet slightly, exactly as it does in Epic's own Level Sequences). The Basic FK rig changes nothing.
 
-**Base Animation > Remove Animation Clips** takes every clip away again; the keys on the rig stay.
+**Your keyed poses stay as they look.** When the animation under the rig changes (Base Animation, Remove Animation Clips, Key Pose and Remove Clips, Bake Clips to Rig Keys), AnimBench keys each keyed control again on its key frames, so those frames look the same as before; in between, the new animation (or the rest pose) plays. Only controls with keys are kept, so a hand keyed on frame 20 keeps its pose there while the rest of the body follows the animation. Deleting a clip yourself in the timeline is Sequencer's own action and does not do this.
+
+**Base Animation > Remove Animation Clips** takes every clip away again. Frames without keys go back to the rest pose.
 
 **Edit in AnimBench** (Content Browser). Right-click an Animation Sequence and choose **Edit in AnimBench**. AnimBench creates an AnimBench Sequence next to it (`AB_<name>`, on the animation's preview mesh or another mesh made for its skeleton), puts the animation under the rig as its base, and opens it. Adjust it with the rig, then **Export**: by default that writes a new animation (`AS_<name>`); pick the original in the export dialog to replace it. Save the new AnimBench Sequence to keep your changes editable.
 
@@ -174,7 +195,7 @@ The Control Rig is always a **layer**. Its keys are added on top of whatever pla
 
 - With the Basic FK rig the pose is kept exactly.
 - With a rig like `CR_Mannequin_Body` it is kept very closely. Its legs are solved partly from the pose underneath, so the knees can move slightly (a few centimetres).
-- Keys the rig already has on other frames are not changed. They were made on top of the animation, so without it they give a different pose: check them, or use this on a rig with no keys yet.
+- Keys the rig already has on other frames keep the pose they show (see above). To key two poses from one animation, pick it as the Base Animation, use this on the first frame, pick it again, and use this on the second frame.
 - Hidden helper controls are not keyed, so those bones (twist bones, IK targets) go back to their rest pose.
 
 To stack several animation clips, click **+** on the character's **Animation** track (or add the track from the character's **+** (Add) button) and pick more. Trim and blend them as in Sequencer. Clips added this way do not change the playback range: set it yourself.
@@ -269,12 +290,13 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_preview_mesh(sequence, mesh)` | Sets the Preview Mesh, the same as the Details panel, without asking questions. Undoable. |
 | `set_control_rig(sequence, rig, use_even_if_it_does_not_fit=False)` | Sets the Control Rig: a Control Rig Blueprint, its class, or a Control Rig asset. `None` means the Basic FK rig. A rig that does not fit is replaced by the FK rig unless `use_even_if_it_does_not_fit` is `True`. |
 | `set_show_helper_controls(sequence, show)` | Shows or hides the Basic FK rig's helper controls, the same as the Show Helper Controls checkbox. Undoable. |
-| `set_base_animation(sequence, animation)` | Same as the Base Animation button: the animation becomes the only clip under the rig, at frame 0, and the playback range is set to its length. The asset must have been opened in its AnimBench tab once. Undoable. |
+| `set_base_animation(sequence, animation)` | Same as the Base Animation button: the animation becomes the only clip under the rig, at frame 0, and the playback range is set to its length. With the tab open, keyed poses stay as they look and the playhead stays. The asset must have been opened in its AnimBench tab once. Undoable. |
 | `key_pose(sequence, only_selected=False)` | Same as the Key Pose button: keys the rig at the playhead with its current pose (all controls, or only the selected ones). Returns how many controls were keyed. The tab must be open. Undoable. |
 | `key_pose_and_remove_clips(sequence)` | Same as Base Animation > Key Pose and Remove Clips. The tab must be open. Undoable. |
 | `bake_clips_to_rig_keys(sequence)` | Same as Base Animation > Bake Clips to Rig Keys. The tab must be open. Undoable. |
 | `edit_in_anim_bench(animation)` | Same as Edit in AnimBench in the Content Browser: returns the new AnimBench Sequence (opened, not saved). |
 | `copy_pose(sequence, only_selected=False)`, `paste_pose(sequence, mirrored=False)`, `mirror_pose(sequence)` | Same as the Pose menu, at the playhead. The tab must be open. Pastes are undoable. |
+| `blend_pose(sequence, tool, amount)` | Same as the tween slider at the playhead: `tool` is an `unreal.AnimBenchTweenTool` (`TWEEN`, `BLEND_NEIGHBOR`, `PUSH_PULL`, `BLEND_EASE`, `MOVE_RELATIVE`, `SMOOTH_ROUGH`, `BLEND_TO_COPIED_POSE`), `amount` -1 to 1 is -100 % to +100 % (up to ±2 overshoots). Selected controls, or all when none is selected. Returns `False` when there is nothing to blend. The tab must be open. Undoable. |
 | `set_current_frame(sequence, frame)`, `get_current_frame(sequence)` | Move the playhead (timeline frames) or read where it is. The tab must be open. |
 | `fit_playback_range_to_clips(sequence)`, `fit_playback_range_to_keys(sequence)` | Same as Fit to Clips and Fit to Keys. Undoable. The playback range itself can be set with `unreal.MovieSceneSequenceExtensions.set_playback_start` and `set_playback_end`. |
 | `set_onion_skin(show, ghosts_before=2, ghosts_after=2, frames_between=5)`, `set_trajectories(show)` | Same as the Onion Skin menu (kept per user). |
@@ -354,6 +376,8 @@ A rig made for one skeleton cannot drive another, so the Control Rig track was r
 - Exporting is not an undo step.
 - Notifies do not play while you scrub or play the timeline in AnimBench (no sounds or effects); they show as items on the Notifies track and fire in the exported animation.
 - Onion skin ghosts are hidden while the timeline plays, and trajectories are drawn for up to 12 selected controls. The first time ghosts appear in an editor session, Unreal compiles their see-through material, so they can show plain for a moment.
+- The tween shortcuts (Home, End, U) work while the viewport has focus, not while the timeline has it.
+- A Transform track that moves the character away from the origin makes the Control Rig controls draw where the character would be at the origin: outside the level editor, Epic's Control Rig editing assumes an unmoved mesh. To move the character, key the rig's root control instead.
 - Running several AnimBench Python calls in one go (one script, one editor tick) can put them in a single undo step: Sequencer finishes its own updates on the next tick.
 
 ---

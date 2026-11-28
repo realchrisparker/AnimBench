@@ -3,6 +3,7 @@
 #include "AnimBenchContentBrowser.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchTimingTrackEditors.h"
+#include "AnimBenchTween.h"
 #include "ISequencerModule.h"
 #include "Modules/ModuleManager.h"
 #include "ToolMenus.h"
@@ -25,10 +26,14 @@ public:
 		TrackEditorHandles.Add(Sequencer.RegisterTrackEditor(FOnCreateTrackEditor::CreateStatic(&FAnimBenchMarkerTrackEditor::CreateMontageSections)));
 
 		MenusStartupHandle = UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateStatic(&AnimBenchContentBrowser::RegisterMenus));
+
+		FAnimBenchTweenCommands::Register();
 	}
 
 	virtual void ShutdownModule() override
 	{
+		FAnimBenchTweenCommands::Unregister();
+
 		UToolMenus::UnRegisterStartupCallback(MenusStartupHandle);
 		AnimBenchContentBrowser::UnregisterMenus();
 

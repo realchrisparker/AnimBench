@@ -10,7 +10,10 @@
 #include "AnimBenchSequenceDetails.h"
 #include "AnimBenchSettings.h"
 #include "AnimBenchTimingTracks.h"
+#include "AnimBenchTween.h"
 #include "AnimationBlueprintLibrary.h"
+#include "Channels/MovieSceneFloatChannel.h"
+#include "MovieSceneTimeHelpers.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "UObject/MetaData.h"
@@ -80,6 +83,7 @@
 const FName FAnimBenchToolkit::ViewportTabId(TEXT("AnimBench_Viewport"));
 const FName FAnimBenchToolkit::DetailsTabId(TEXT("AnimBench_Details"));
 const FName FAnimBenchToolkit::TimelineTabId(TEXT("AnimBench_Timeline"));
+const FName FAnimBenchToolkit::SequencerCurvesTabId(TEXT("SequencerGraphEditor"));
 
 namespace AnimBenchToolkitPrivate
 {
@@ -158,6 +162,30 @@ namespace AnimBenchToolkitPrivate
 				return true;
 			default:
 				return false;
+		}
+	}
+
+	/** How many float channels a control of this type keys in a Control Rig section (booleans and integers have none). */
+	int32 NumFloatChannels(ERigControlType Type)
+	{
+		switch (Type)
+		{
+			case ERigControlType::Float:
+			case ERigControlType::ScaleFloat:
+				return 1;
+			case ERigControlType::Vector2D:
+				return 2;
+			case ERigControlType::Position:
+			case ERigControlType::Scale:
+			case ERigControlType::Rotator:
+				return 3;
+			case ERigControlType::TransformNoScale:
+				return 6;
+			case ERigControlType::Transform:
+			case ERigControlType::EulerTransform:
+				return 9;
+			default:
+				return 0;
 		}
 	}
 
@@ -249,6 +277,7 @@ FAnimBenchToolkit::FAnimBenchToolkit()
 
 FAnimBenchToolkit::~FAnimBenchToolkit()
 {
+	Tween.Reset();
 	ViewAids.Reset();
 }
 
@@ -313,6 +342,10 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 	const bool bCreateDefaultStandaloneMenu = true;
 	const bool bCreateDefaultToolbar = true;
 	FAssetEditorToolkit::InitAssetEditor(Mode, InitToolkitHost, AnimBenchToolkitPrivate::AppIdentifier, Layout, bCreateDefaultStandaloneMenu, bCreateDefaultToolbar, Sequence);
+
+	// The tween slider is Epic's (TweeningUtilsEditor registers its commands when it loads).
+	FModuleManager::Get().LoadModuleChecked(TEXT("TweeningUtilsEditor"));
+	Tween = MakeUnique<FAnimBenchTween>(*this, GetToolkitCommands());
 
 	ExtendToolbar();
 	RegenerateMenusAndToolbars();
@@ -1838,6 +1871,12 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("PoseMenuTooltip", "Copy, paste and mirror poses."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy"));
 
+			// Tween tool picker, slider and overshoot toggle.
+			if (Tween)
+			{
+				Tween->AddToToolbar(ToolbarBuilder);
+			}
+
 			ToolbarBuilder.AddComboButton(
 				FUIAction(),
 				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeOnionSkinMenu),
@@ -2267,12 +2306,11 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		return !Control || !Control->CanTreatAsAdditive();
 	});
 
-	// The rig adds each key to what comes from underneath: Output = Key * Underneath. With the clips gone the underneath changes,
-	// so the key that gives the same output is Before * After^-1 * Key, for each FK control and each layered rig's channel. A
-	// layered rig's transform controls are put back where they were instead (their global transforms), the way a gizmo drag sets
-	// them: the rig solves again after each one, so its children start from the right place.
-	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	// With the clips gone the pose underneath changes, so each frame is keyed again to give what it gave with them (KeyRigOutput).
+	// Keys the rig already has on other frames keep their pose the same way.
 	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
+	KeyedPoses.RemoveAll([&Frames](const FKeyedPose& Pose) { return Frames.Contains(Pose.Frame); });
 	// A 43 frame walk takes about ten seconds on the FK rig, so long bakes show a progress bar.
 	FScopedSlowTask Progress(Frames.Num() * 2.0f, TransactionText);
 	Progress.MakeDialogDelayed(1.0f);
@@ -2297,10 +2335,8 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 	{
 		Section->Modify();
 	}
+	KeepKeyedPoses(KeyedPoses);
 
-	// Each control is set with "always key", the way a gizmo drag keys it.
-	const FRigControlModifiedContext Context(EControlRigSetKey::Always);
-	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
 	for (int32 FrameIndex = 0; FrameIndex < Frames.Num(); ++FrameIndex)
 	{
 		Progress.EnterProgressFrame();
@@ -2308,61 +2344,154 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		// What is already keyed (on earlier frames too) is part of "After".
 		Sequencer->SetLocalTimeDirectly(FFrameTime(Frames[FrameIndex]), /*bEvaluate*/ false);
 		EvaluateCharacterNow();
-		const TMap<FName, FTransform>& FrameBefore = Before[FrameIndex];
-		const TMap<FName, FTransform> After = CaptureRigOutput(*ControlRig, Controls);
-
-		TArray<FName> PlacedControls;
-		for (const FName& Name : Controls)
-		{
-			const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
-			const FTransform* BeforeTransform = FrameBefore.Find(Name);
-			const FTransform* AfterTransform = After.Find(Name);
-			if (!Control || !BeforeTransform || !AfterTransform)
-			{
-				continue;
-			}
-			if (!bFKRig && AnimBenchToolkitPrivate::IsTransformControl(*Control))
-			{
-				PlacedControls.Add(Name);
-				continue;
-			}
-			const ERigControlType Type = Control->Settings.ControlType;
-			const ERigControlAxis Axis = Control->Settings.PrimaryAxis;
-			const FTransform Key = ControlRig->GetControlValue(Name).GetAsTransform(Type, Axis);
-			FTransform NewKey = (*BeforeTransform) * AfterTransform->Inverse() * Key;
-			NewKey.NormalizeRotation();
-
-			FRigControlValue Value;
-			Value.SetFromTransform(NewKey, Type, Axis);
-			ControlRig->SetControlValueImpl(Name, Value, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
-		}
-
-		// Placing a control moves the controls under it, and the rig does not list its controls parents first, so go over them again
-		// until none has moved (a key at the same frame is replaced, not added). The rig solves after each one.
-		for (int32 Pass = 0; Pass < 4 && !PlacedControls.IsEmpty(); ++Pass)
-		{
-			bool bMovedAny = false;
-			for (const FName& Name : PlacedControls)
-			{
-				const FTransform& Target = FrameBefore.FindChecked(Name);
-				const FTransform Current = Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(FRigElementKey(Name, ERigElementType::Control)));
-				if (Pass > 0 && Current.Equals(Target, 0.01))
-				{
-					continue;
-				}
-				ControlRig->SetControlGlobalTransform(Name, Target, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
-				bMovedAny = true;
-			}
-			if (!bMovedAny)
-			{
-				break;
-			}
-		}
+		KeyRigOutput(*ControlRig, Controls, Before[FrameIndex]);
 	}
 
 	Sequencer->SetLocalTimeDirectly(SavedTime);
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
 	return true;
+}
+
+void FAnimBenchToolkit::KeyRigOutput(UControlRig& ControlRig, const TArray<FName>& Controls, const TMap<FName, FTransform>& Targets)
+{
+	// The rig adds each key to what comes from underneath: Output = Key * Underneath. The key that gives Target with today's
+	// underneath is Target * Output^-1 * Key, for each FK control and each layered rig's channel. A layered rig's transform controls
+	// are put where they were instead (their global transforms), the way a gizmo drag sets them: the rig solves again after each one,
+	// so its children start from the right place. Each control is set with "always key", the way a gizmo drag keys it.
+	const bool bFKRig = ControlRig.IsA<UFKControlRig>();
+	const FRigControlModifiedContext Context(EControlRigSetKey::Always);
+	URigHierarchy* Hierarchy = ControlRig.GetHierarchy();
+	const TMap<FName, FTransform> Output = CaptureRigOutput(ControlRig, Controls);
+
+	TArray<FName> PlacedControls;
+	for (const FName& Name : Controls)
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		const FTransform* Target = Targets.Find(Name);
+		const FTransform* Current = Output.Find(Name);
+		if (!Control || !Target || !Current)
+		{
+			continue;
+		}
+		if (!bFKRig && AnimBenchToolkitPrivate::IsTransformControl(*Control))
+		{
+			PlacedControls.Add(Name);
+			continue;
+		}
+		const ERigControlType Type = Control->Settings.ControlType;
+		const ERigControlAxis Axis = Control->Settings.PrimaryAxis;
+		const FTransform Key = ControlRig.GetControlValue(Name).GetAsTransform(Type, Axis);
+		FTransform NewKey = (*Target) * Current->Inverse() * Key;
+		NewKey.NormalizeRotation();
+
+		FRigControlValue Value;
+		Value.SetFromTransform(NewKey, Type, Axis);
+		ControlRig.SetControlValueImpl(Name, Value, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+	}
+
+	// Placing a control moves the controls under it, and the rig does not list its controls parents first, so go over them again
+	// until none has moved (a key at the same frame is replaced, not added). The rig solves after each one.
+	for (int32 Pass = 0; Pass < 4 && !PlacedControls.IsEmpty(); ++Pass)
+	{
+		bool bMovedAny = false;
+		for (const FName& Name : PlacedControls)
+		{
+			const FTransform* Target = Targets.Find(Name);
+			const FTransform Current = Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(FRigElementKey(Name, ERigElementType::Control)));
+			if (!Target || (Pass > 0 && Current.Equals(*Target, 0.01)))
+			{
+				continue;
+			}
+			ControlRig.SetControlGlobalTransform(Name, *Target, /*bNotify*/ true, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+			bMovedAny = true;
+		}
+		if (!bMovedAny)
+		{
+			break;
+		}
+	}
+}
+
+TArray<FAnimBenchToolkit::FKeyedPose> FAnimBenchToolkit::CaptureKeyedPoses()
+{
+	TArray<FKeyedPose> Poses;
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Section || !Sequencer.IsValid())
+	{
+		return Poses;
+	}
+
+	// For each frame that has keys: the controls keyed on it. Booleans and integers have no float channels and are not added to
+	// what is underneath, so there is nothing to keep for them.
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const TArrayView<FMovieSceneFloatChannel*> FloatChannels = Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+	TMap<FFrameNumber, TArray<FName>> ControlsByFrame;
+	for (const FName& Name : GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false))
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		const FChannelMapInfo* Info = Section->ControlChannelMap.Find(Name);
+		if (!Control || !Info || !Control->CanTreatAsAdditive())
+		{
+			continue;
+		}
+		const int32 Count = AnimBenchToolkitPrivate::NumFloatChannels(Control->Settings.ControlType);
+		for (int32 Index = Info->ChannelIndex; Index < Info->ChannelIndex + Count; ++Index)
+		{
+			if (FloatChannels.IsValidIndex(Index) && FloatChannels[Index])
+			{
+				for (const FFrameNumber& Time : FloatChannels[Index]->GetTimes())
+				{
+					ControlsByFrame.FindOrAdd(Time).AddUnique(Name);
+				}
+			}
+		}
+	}
+	if (ControlsByFrame.IsEmpty())
+	{
+		return Poses;
+	}
+	ControlsByFrame.KeySort(TLess<FFrameNumber>());
+
+	// What the rig produces on each of those frames now.
+	FScopedSlowTask Progress(static_cast<float>(ControlsByFrame.Num()), LOCTEXT("CapturingKeyedPoses", "Keeping the keyed poses"));
+	Progress.MakeDialogDelayed(1.0f);
+	for (TPair<FFrameNumber, TArray<FName>>& Pair : ControlsByFrame)
+	{
+		Progress.EnterProgressFrame();
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Pair.Key), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		FKeyedPose& Pose = Poses.AddDefaulted_GetRef();
+		Pose.Frame = Pair.Key;
+		Pose.Output = CaptureRigOutput(*ControlRig, Pair.Value);
+		Pose.Controls = MoveTemp(Pair.Value);
+	}
+	return Poses;
+}
+
+void FAnimBenchToolkit::KeepKeyedPoses(const TArray<FKeyedPose>& Poses)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Sequencer.IsValid() || Poses.IsEmpty())
+	{
+		return;
+	}
+	if (Section)
+	{
+		Section->Modify();
+	}
+	FScopedSlowTask Progress(static_cast<float>(Poses.Num()), LOCTEXT("KeepingKeyedPoses", "Keeping the keyed poses"));
+	Progress.MakeDialogDelayed(1.0f);
+	for (const FKeyedPose& Pose : Poses)
+	{
+		Progress.EnterProgressFrame();
+		// Frames are done in order, so keys set on earlier frames are already part of what the rig gives here.
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Pose.Frame), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		KeyRigOutput(*ControlRig, Pose.Controls, Pose.Output);
+	}
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
 }
 
 int32 FAnimBenchToolkit::CopyPose(bool bOnlySelected)
@@ -2411,6 +2540,11 @@ bool FAnimBenchToolkit::PastePose(bool bMirrored)
 		return PasteFKPose(FKPoseClipboard, bMirrored, Text);
 	}
 	return PasteFromPose(*PoseClipboard, bMirrored, Text);
+}
+
+bool FAnimBenchToolkit::BlendPose(EAnimBenchTweenTool Tool, float Amount)
+{
+	return Tween && Tween->BlendOnce(Tool, Amount);
 }
 
 bool FAnimBenchToolkit::MirrorPose()
@@ -2655,6 +2789,10 @@ void FAnimBenchToolkit::RemoveAllAnimationClips()
 		return;
 	}
 
+	// Keyed poses stay as they look; frames without keys follow the rest pose.
+	const FFrameTime SavedTime = Sequencer.IsValid() ? Sequencer->GetLocalTime().Time : FFrameTime(0);
+	const TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
+
 	const FScopedTransaction Transaction(LOCTEXT("RemoveClipsTransaction", "Remove Animation Clips"));
 	Sequence->GetMovieScene()->Modify();
 	RemoveAnimationClips(Clips);
@@ -2663,15 +2801,26 @@ void FAnimBenchToolkit::RemoveAllAnimationClips()
 		// Sequencer only puts the pose underneath back when it deletes a track itself, so do it here (as after an undo).
 		Sequencer->RestorePreAnimatedState();
 		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
+		KeepKeyedPoses(KeyedPoses);
+		Sequencer->SetLocalTime(SavedTime, ESnapTimeMode::STM_None);
 	}
 }
 
 bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError)
 {
+	// Keys the rig already has keep the pose they show: without this they would add onto the new animation, so a key holding a whole
+	// pose (from Key Pose and Remove Clips, or posed with no animation underneath) would apply that pose twice.
+	const FFrameTime SavedTime = Sequencer.IsValid() ? Sequencer->GetLocalTime().Time : FFrameTime(0);
+	const TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
+
 	const FScopedTransaction Transaction(LOCTEXT("SetBaseAnimation", "Set Base Animation"));
 	UMovieSceneSection* Clip = Sequence->SetBaseAnimation(Animation, OutError);
 	if (!Clip)
 	{
+		if (Sequencer.IsValid())
+		{
+			Sequencer->SetLocalTimeDirectly(SavedTime);
+		}
 		return false;
 	}
 
@@ -2679,9 +2828,19 @@ bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& Ou
 	{
 		Sequencer->RestorePreAnimatedState();
 		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+		KeepKeyedPoses(KeyedPoses);
+
 		const UMovieScene* MovieScene = Sequence->GetMovieScene();
 		Sequencer->SetViewRange(TRange<double>(MovieScene->GetEditorData().ViewStart, MovieScene->GetEditorData().ViewEnd), EViewRangeInterpolation::Immediate);
-		Sequencer->SetLocalTime(FFrameTime(0), ESnapTimeMode::STM_None);
+
+		// The playhead stays on its frame, unless that is outside the new playback range (its last frame is exported too).
+		const TRange<FFrameNumber> Range = MovieScene->GetPlaybackRange();
+		FFrameTime Time = SavedTime;
+		if (Range.GetLowerBound().IsClosed() && Range.GetUpperBound().IsClosed())
+		{
+			Time = FMath::Clamp(SavedTime, FFrameTime(UE::MovieScene::DiscreteInclusiveLower(Range)), FFrameTime(UE::MovieScene::DiscreteExclusiveUpper(Range)));
+		}
+		Sequencer->SetLocalTime(Time, ESnapTimeMode::STM_None);
 		Sequencer->EmptySelection();
 		Sequencer->SelectSection(Clip);
 		Sequencer->ThrobSectionSelection();
@@ -2734,6 +2893,16 @@ void FAnimBenchToolkit::RegisterTabSpawners(const TSharedRef<FTabManager>& InTab
 		.SetDisplayName(LOCTEXT("TimelineTab", "Timeline"))
 		.SetGroup(Category)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Sequencer"));
+
+	// Sequencer's Curve Editor button opens its curves in a tab of this name, which the host has to provide (empty: Sequencer fills
+	// it). Without it the button does nothing. Epic's Actor Sequence editor registers it the same way.
+	InTabManager->RegisterTabSpawner(SequencerCurvesTabId, FOnSpawnTab::CreateLambda([](const FSpawnTabArgs&)
+		{
+			return SNew(SDockTab).Label(LOCTEXT("SequencerCurvesTabLabel", "Sequencer Curves"));
+		}))
+		.SetDisplayName(LOCTEXT("SequencerCurvesTab", "Sequencer Curves"))
+		.SetMenuType(ETabSpawnerMenuType::Hidden)
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCurveEditor.TabIcon"));
 }
 
 void FAnimBenchToolkit::UnregisterTabSpawners(const TSharedRef<FTabManager>& InTabManager)
@@ -2743,6 +2912,7 @@ void FAnimBenchToolkit::UnregisterTabSpawners(const TSharedRef<FTabManager>& InT
 	InTabManager->UnregisterTabSpawner(ViewportTabId);
 	InTabManager->UnregisterTabSpawner(DetailsTabId);
 	InTabManager->UnregisterTabSpawner(TimelineTabId);
+	InTabManager->UnregisterTabSpawner(SequencerCurvesTabId);
 }
 
 TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_Viewport(const FSpawnTabArgs& Args)
@@ -2796,7 +2966,8 @@ void FAnimBenchToolkit::OnClose()
 	}
 	BeforeUndoRedoHandle.Reset();
 
-	// The onion skin and trajectories use Sequencer and the preview scene, so they go first.
+	// The tween slider, the onion skin and the trajectories use Sequencer and the preview scene, so they go first.
+	Tween.Reset();
 	ViewAids.Reset();
 
 	// Stop Sequencer first: it holds the Control Rig and the character.

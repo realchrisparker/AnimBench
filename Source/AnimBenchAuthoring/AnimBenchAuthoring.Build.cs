@@ -42,6 +42,9 @@ public class AnimBenchAuthoring : ModuleRules
 			"AnimationBlueprintLibrary",
 			"ClassViewer",
 			"ControlRigEditor",
+			"CurveEditor",
+			"TweeningUtils",
+			"TweeningUtilsEditor", // Epic's tween slider and blend functions
 			"RigVM",
 			"Persona"
 		});

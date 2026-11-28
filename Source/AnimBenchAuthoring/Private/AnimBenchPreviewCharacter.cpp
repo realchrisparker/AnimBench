@@ -7,8 +7,6 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimBenchPreviewCharacter)
 
-const FRotator AAnimBenchPreviewCharacter::MeshRotation(0.0, -90.0, 0.0);
-
 AAnimBenchPreviewCharacter::AAnimBenchPreviewCharacter(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -17,6 +15,5 @@ AAnimBenchPreviewCharacter::AAnimBenchPreviewCharacter(const FObjectInitializer&
 	RootComponent = Root;
 
 	USkeletalMeshComponent* Mesh = GetSkeletalMeshComponent();
-	Mesh->SetupAttachment(Root);
-	Mesh->SetRelativeRotation(MeshRotation);
+	Mesh->SetupAttachment(Root); // unturned: see the class comment
 }

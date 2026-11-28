@@ -11,6 +11,26 @@ class UAnimSequence;
 class UAnimSequenceBase;
 class USkeletalMesh;
 
+/** The tools of the tween slider on the AnimBench toolbar, in its order. */
+UENUM(BlueprintType)
+enum class EAnimBenchTweenTool : uint8
+{
+	/** Between the keys before and after the playhead: -1 is the key before, 0 halfway, 1 the key after. */
+	Tween,
+	/** Moves the pose at the playhead toward the key before (-1) or the key after (1). */
+	BlendNeighbor,
+	/** Softens the pose toward the halfway pose between the keys around it (-1) or exaggerates it away from it (1). */
+	PushPull,
+	/** Like Blend Neighbor, with an ease (S-curve) falloff. */
+	BlendEase,
+	/** Shifts the pose at the playhead toward the key before (-1) or the key after (1), keeping its shape over a range of keys. */
+	MoveRelative,
+	/** Evens the pose out between the keys around it (-1) or makes the change sharper (1). */
+	SmoothRough,
+	/** Blends toward the pose copied with Copy Pose: 1 is the copied pose, -1 moves away from it. */
+	BlendToCopiedPose
+};
+
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
 UCLASS()
 class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunctionLibrary
@@ -53,9 +73,10 @@ public:
 
 	/**
 	 * Makes Animation the base the Control Rig layers on, the same as the Base Animation toolbar button; it can be undone. It becomes
-	 * the only clip on the character's Animation track, at frame 0, and the playback range is set to its length. The animation has to
-	 * be made for the Preview Mesh's skeleton (or a compatible one), and the asset must have been opened in its AnimBench tab at least
-	 * once. Returns false and logs why when it cannot be used.
+	 * the only clip on the character's Animation track, at frame 0, and the playback range is set to its length. With the tab open,
+	 * keys the rig already has keep the pose they show (keyed again over the new animation) and the playhead stays where it is. The
+	 * animation has to be made for the Preview Mesh's skeleton (or a compatible one), and the asset must have been opened in its
+	 * AnimBench tab at least once. Returns false and logs why when it cannot be used.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static bool SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation);
@@ -103,6 +124,14 @@ public:
 	/** Mirrors the whole pose at the playhead (left onto right, right onto left) and keys it. The tab must be open. Undoable. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
 	static bool MirrorPose(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Blends the pose at the playhead with a tween tool and keys it, the same as the toolbar's tween slider: the selected controls, or
+	 * every control when none is selected. Amount -1 to 1 is the slider's -100 % to +100 % (up to -2 / 2 overshoots). The tab must be
+	 * open. Undoable. False when there is nothing to blend (no keys before and after the playhead, or nothing copied).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
+	static bool BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount);
 
 	/** Moves the playhead of the sequence's open AnimBench tab to a timeline frame (Key Pose, Paste Pose and the onion skin use it). */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")

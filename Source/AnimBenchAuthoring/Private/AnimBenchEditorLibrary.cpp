@@ -233,6 +233,17 @@ bool UAnimBenchEditorLibrary::MirrorPose(UAnimBenchSequence* Sequence)
 	return Toolkit->MirrorPose();
 }
 
+bool UAnimBenchEditorLibrary::BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("BlendPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	return Toolkit->BlendPose(Tool, Amount);
+}
+
 namespace AnimBenchLibraryPrivate
 {
 	bool FitPlaybackRange(UAnimBenchSequence* Sequence, bool bToClips)

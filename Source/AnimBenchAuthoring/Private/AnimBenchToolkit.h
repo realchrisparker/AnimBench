@@ -10,7 +10,9 @@
 
 class AActor;
 class FAnimBenchPreviewScene;
+class FAnimBenchTween;
 class FAnimBenchViewAids;
+enum class EAnimBenchTweenTool : uint8;
 class IDetailsView;
 class ISequencer;
 class SAnimBenchViewport;
@@ -79,7 +81,9 @@ public:
 
 	/**
 	 * Makes Animation the base the Control Rig layers on (see UAnimBenchSequence::SetBaseAnimation), as one undoable step, and shows it:
-	 * the timeline frames the new playback range and the playhead goes to frame 0. Returns false with OutError when it cannot be used.
+	 * the timeline frames the new playback range; the playhead stays on its frame (moved into the range when outside it). Keys the rig
+	 * already has keep the pose they show: each keyed control is keyed again on its key frames so it looks the same over the new
+	 * animation, which plays in between. Returns false with OutError when it cannot be used.
 	 */
 	bool SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError);
 
@@ -92,8 +96,8 @@ public:
 
 	/**
 	 * Keys the character's pose at the playhead onto the Control Rig, then removes the animation clips, as one undoable step: the
-	 * character keeps the pose, now as rig keys that are saved, exported and editable. Keys the rig already has at other frames stay
-	 * as they are (they now add to the rest pose instead of the animation). Returns false with OutError when there is nothing to do.
+	 * character keeps the pose, now as rig keys that are saved, exported and editable. Keys the rig already has at other frames keep
+	 * the pose they show (they are keyed again for the missing animation). Returns false with OutError when there is nothing to do.
 	 */
 	bool KeyPoseAndRemoveClips(FText& OutError);
 
@@ -116,6 +120,12 @@ public:
 	/** Mirrors the whole pose at the playhead, left onto right and right onto left, keyed, as one undoable step. */
 	bool MirrorPose();
 	bool HasCopiedPose() const;
+
+	/**
+	 * Blends the pose at the playhead with a tween tool, the same as the toolbar's tween slider, as one undoable step: the selected
+	 * controls, or every control when none is selected. Amount -1 to 1 is the slider's -100 % to +100 % (up to -2 / 2 overshoots).
+	 */
+	bool BlendPose(EAnimBenchTweenTool Tool, float Amount);
 
 	/** Moves the playhead to a timeline frame (display rate). */
 	void SetCurrentFrame(int32 Frame);
@@ -182,6 +192,22 @@ private:
 	bool PasteFKPose(const TMap<FName, FTransform>& Pose, bool bMirrored, const FText& TransactionText);
 	/** Keys the pose the clips give on each of Frames (tick resolution) onto the rig, then removes the clips, as one undoable step. */
 	bool KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError);
+	/**
+	 * Keys Controls at the playhead so the rig produces Targets again (values from CaptureRigOutput), whatever is underneath now. The
+	 * rig must have been evaluated at the playhead (EvaluateCharacterNow).
+	 */
+	void KeyRigOutput(UControlRig& ControlRig, const TArray<FName>& Controls, const TMap<FName, FTransform>& Targets);
+	/** A frame with rig keys: the controls keyed on it and what the rig produces for them there. */
+	struct FKeyedPose
+	{
+		FFrameNumber Frame;
+		TArray<FName> Controls;
+		TMap<FName, FTransform> Output;
+	};
+	/** What the rig produces now on every frame that has rig keys, for the controls keyed there (moves the playhead). */
+	TArray<FKeyedPose> CaptureKeyedPoses();
+	/** Keys each pose's controls again so they produce what they did when the poses were captured (moves the playhead). */
+	void KeepKeyedPoses(const TArray<FKeyedPose>& Poses);
 	/** The character's Control Rig and the rig section keys go into (may be null), or null when there is no rig track. */
 	UControlRig* GetRigAndSection(UMovieSceneControlRigParameterSection*& OutSection) const;
 	/** Names of the controls that can be keyed: animatable, not masked out of the section, and (with bOnlySelected) selected. */
@@ -295,6 +321,10 @@ private:
 	TUniquePtr<FAnimBenchViewAids> ViewAids;
 	friend class FAnimBenchViewAids;
 
+	/** The tween slider on the toolbar (see FAnimBenchTween). */
+	TUniquePtr<FAnimBenchTween> Tween;
+	friend class FAnimBenchTweenModel;
+
 	/** The pose clipboard of Copy Pose / Paste Pose for rigs like CR_Mannequin_Body (Epic's pose asset, not saved anywhere). */
 	TObjectPtr<UControlRigPoseAsset> PoseClipboard;
 
@@ -311,4 +341,6 @@ private:
 	static const FName ViewportTabId;
 	static const FName DetailsTabId;
 	static const FName TimelineTabId;
+	/** Sequencer's curve editor tab (the name Sequencer looks for). */
+	static const FName SequencerCurvesTabId;
 };

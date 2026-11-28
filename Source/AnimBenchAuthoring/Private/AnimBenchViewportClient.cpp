@@ -223,11 +223,11 @@ void FAnimBenchViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterf
 
 void FAnimBenchViewportClient::FrameBounds(const FBoxSphereBounds& Bounds)
 {
-	// The character faces +X, as in a level (see AAnimBenchPreviewCharacter), so look at its front from a little above and to its
-	// left side.
+	// The character faces +Y, the way skeletal meshes are modelled (see AAnimBenchPreviewCharacter), so look at its front from a
+	// little above and to the side.
 	const float Distance = FMath::Max(Bounds.SphereRadius * 2.6f, 150.0f);
 	const FVector Target = Bounds.Origin;
-	const FVector Location = Target + FVector(Distance, -Distance * 0.35f, Distance * 0.12f);
+	const FVector Location = Target + FVector(Distance * 0.35f, Distance, Distance * 0.12f);
 
 	SetViewLocation(Location);
 	SetViewRotation((Target - Location).Rotation());
