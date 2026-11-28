@@ -3,6 +3,7 @@
 #include "AnimBenchToolkit.h"
 
 #include "AnimBenchLog.h"
+#include "AnimBenchPreviewCharacter.h"
 #include "AnimBenchPreviewScene.h"
 #include "AnimBenchRigList.h"
 #include "AnimBenchSequence.h"
@@ -436,7 +437,7 @@ AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
 	SpawnParams.ObjectFlags = RF_Transient;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
-	ASkeletalMeshActor* Character = World->SpawnActor<ASkeletalMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
+	ASkeletalMeshActor* Character = World->SpawnActor<AAnimBenchPreviewCharacter>(FVector::ZeroVector, FRotator::ZeroRotator, SpawnParams);
 	if (!Character)
 	{
 		return nullptr;

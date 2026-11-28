@@ -125,6 +125,7 @@ Rigs made for a character are not affected; they have their own designed control
 - Middle drag: pan.
 - Mouse wheel: zoom.
 - **Frame Character** (toolbar): point the camera at the character again.
+- **Orthographic views** (the viewport's **Perspective** menu): the character faces forward (+X), as a character does in a level, so **Front** shows its front and **Back** its back. **Left** and **Right** follow Epic's naming: Left is the view from your left as you face the character, so it shows the character's right side.
 
 A left drag without Alt is a box select, not a camera move, as in Epic's Control Rig editor. You can turn this off with Epic's Control Rig Editor setting **Left Mouse Drag Does Marquee** (search for it in **Edit > Editor Preferences**).
 
