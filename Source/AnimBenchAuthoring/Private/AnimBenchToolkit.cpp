@@ -8,6 +8,11 @@
 #include "AnimBenchSequence.h"
 #include "AnimBenchSequenceDetails.h"
 #include "AnimBenchSettings.h"
+#include "AnimBenchTimingTracks.h"
+#include "AnimationBlueprintLibrary.h"
+#include "Animation/AnimNotifies/AnimNotify.h"
+#include "Animation/AnimNotifies/AnimNotifyState.h"
+#include "UObject/MetaData.h"
 #include "AnimBenchViewportClient.h"
 #include "SAnimBenchViewport.h"
 
@@ -1233,6 +1238,7 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 	}
 
 	ApplyExportSettings(*Target);
+	WriteNotifiesAndSyncMarkers(*Target);
 	Target->MarkPackageDirty();
 
 	if (Settings.bExportMontage)
@@ -1336,16 +1342,7 @@ UAnimMontage* FAnimBenchToolkit::ExportMontage(UAnimSequence& Animation, USkelet
 	const float Length = Animation.GetPlayLength();
 	Montage->SetCompositeLength(Length); // the frame rate is brought up to date by PostEditChange below
 
-	// Sections are kept, except ones that now start past the end; the first one always starts at 0.
-	Montage->CompositeSections.RemoveAll([Length](const FCompositeSection& Section) { return Section.GetTime() > Length; });
-	if (Montage->CompositeSections.IsEmpty())
-	{
-		FCompositeSection Section;
-		Section.SectionName = TEXT("Default");
-		Section.SetTime(0.0f);
-		Montage->CompositeSections.Add(Section);
-	}
-	Montage->CompositeSections[0].SetTime(0.0f);
+	WriteMontageSections(*Montage, Length);
 
 	Montage->BlendIn.SetBlendTime(Settings.BlendInTime);
 	Montage->BlendOut.SetBlendTime(Settings.BlendOutTime);
@@ -1358,6 +1355,244 @@ UAnimMontage* FAnimBenchToolkit::ExportMontage(UAnimSequence& Animation, USkelet
 	Montage->PostEditChange();
 	Montage->MarkPackageDirty();
 	return Montage;
+}
+
+double FAnimBenchToolkit::SecondsIntoExport(FFrameNumber Frame) const
+{
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const FFrameNumber ExportStart = MovieScene->GetPlaybackRange().GetLowerBoundValue();
+	return MovieScene->GetTickResolution().AsSeconds(FFrameTime(Frame - ExportStart));
+}
+
+namespace AnimBenchToolkitPrivate
+{
+	const FName AnimBenchNotifyTrack(TEXT("AnimBench"));
+	const FName MontageSectionsKey(TEXT("AnimBench.MontageSections"));
+	const FName MontageLinksKey(TEXT("AnimBench.MontageLinks"));
+
+	/** The sections of one kind of timing track on the character. */
+	template <typename TrackType, typename SectionType>
+	TArray<const SectionType*> GetTimingSections(const UAnimBenchSequence& Sequence)
+	{
+		TArray<const SectionType*> Result;
+		for (const UMovieSceneTrack* Track : Sequence.GetMovieScene()->FindTracks(TrackType::StaticClass(), Sequence.CharacterBindingId))
+		{
+			for (const UMovieSceneSection* Section : Track->GetAllSections())
+			{
+				if (const SectionType* Typed = Cast<SectionType>(Section); Typed && Section->IsActive())
+				{
+					Result.Add(Typed);
+				}
+			}
+		}
+		return Result;
+	}
+}
+
+void FAnimBenchToolkit::WriteNotifiesAndSyncMarkers(UAnimSequence& Target)
+{
+	using namespace AnimBenchToolkitPrivate;
+
+	const TArray<const UAnimBenchNotifySection*> Notifies = GetTimingSections<UAnimBenchNotifyTrack, UAnimBenchNotifySection>(*Sequence);
+	const TArray<const UAnimBenchMarkerSection*> SyncMarkers = GetTimingSections<UAnimBenchSyncMarkerTrack, UAnimBenchMarkerSection>(*Sequence);
+
+	const bool bHasTrack = Target.AnimNotifyTracks.ContainsByPredicate([](const FAnimNotifyTrack& Track) { return Track.TrackName == AnimBenchNotifyTrack; });
+	if (bHasTrack)
+	{
+		// What AnimBench wrote last time; the engine keeps notifies and sync markers when the motion is re-recorded.
+		UAnimationBlueprintLibrary::RemoveAnimationNotifyEventsByTrack(&Target, AnimBenchNotifyTrack);
+		UAnimationBlueprintLibrary::RemoveAnimationSyncMarkersByTrack(&Target, AnimBenchNotifyTrack);
+	}
+	if (Notifies.IsEmpty() && SyncMarkers.IsEmpty())
+	{
+		if (bHasTrack)
+		{
+			UAnimationBlueprintLibrary::RemoveAnimationNotifyTrack(&Target, AnimBenchNotifyTrack);
+		}
+		return;
+	}
+	if (!bHasTrack)
+	{
+		UAnimationBlueprintLibrary::AddAnimationNotifyTrack(&Target, AnimBenchNotifyTrack, FLinearColor(0.92f, 0.55f, 0.16f));
+	}
+	const int32 TrackIndex = Target.AnimNotifyTracks.IndexOfByPredicate([](const FAnimNotifyTrack& Track) { return Track.TrackName == AnimBenchNotifyTrack; });
+
+	const float Length = Target.GetPlayLength();
+	int32 Outside = 0;
+	for (const UAnimBenchNotifySection* Section : Notifies)
+	{
+		const float Time = static_cast<float>(SecondsIntoExport(Section->GetInclusiveStartFrame()));
+		if (Time < 0.0f || Time > Length)
+		{
+			++Outside;
+			continue;
+		}
+
+		FAnimNotifyEvent& Event = Target.Notifies.AddDefaulted_GetRef();
+		Event.Link(&Target, Time);
+		Event.TriggerTimeOffset = GetTriggerTimeOffsetForType(Target.CalculateOffsetForNotify(Time));
+		Event.TrackIndex = TrackIndex;
+		Event.Guid = FGuid::NewGuid();
+		if (Section->NotifyState)
+		{
+			Event.NotifyStateClass = DuplicateObject<UAnimNotifyState>(Section->NotifyState, &Target);
+			Event.NotifyName = FName(*Event.NotifyStateClass->GetNotifyName());
+			const float End = FMath::Min(static_cast<float>(SecondsIntoExport(Section->GetExclusiveEndFrame())), Length);
+			Event.SetDuration(FMath::Max(End - Time, 0.0f));
+			Event.EndLink.Link(&Target, Event.EndLink.GetTime());
+		}
+		else if (Section->Notify)
+		{
+			Event.Notify = DuplicateObject<UAnimNotify>(Section->Notify, &Target);
+			Event.NotifyName = FName(*Event.Notify->GetNotifyName());
+		}
+		else
+		{
+			Event.NotifyName = Section->NotifyName;
+			if (USkeleton* Skeleton = Target.GetSkeleton(); Skeleton && !Section->NotifyName.IsNone() && !Skeleton->AnimationNotifies.Contains(Section->NotifyName))
+			{
+				Skeleton->AddNewAnimationNotify(Section->NotifyName); // so it shows up with the skeleton's other named notifies
+			}
+		}
+	}
+
+	for (const UAnimBenchMarkerSection* Section : SyncMarkers)
+	{
+		const float Time = static_cast<float>(SecondsIntoExport(Section->GetInclusiveStartFrame()));
+		if (Section->MarkerName.IsNone() || Time < 0.0f || Time > Length)
+		{
+			Outside += Section->MarkerName.IsNone() ? 0 : 1;
+			continue;
+		}
+		UAnimationBlueprintLibrary::AddAnimationSyncMarker(&Target, Section->MarkerName, Time, AnimBenchNotifyTrack);
+	}
+
+	Target.RefreshCacheData();
+	if (Outside > 0)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("%s: %d notifies or sync markers are outside the playback range and were not exported."), *GetNameSafe(Sequence), Outside);
+	}
+}
+
+void FAnimBenchToolkit::WriteMontageSections(UAnimMontage& Montage, float Length)
+{
+	using namespace AnimBenchToolkitPrivate;
+	static const FName DefaultSection(TEXT("Default"));
+	FMetaData& MetaData = Montage.GetOutermost()->GetMetaData();
+
+	// What AnimBench wrote on the last export.
+	TSet<FName> PreviouslyOwned;
+	{
+		TArray<FString> Names;
+		MetaData.GetValue(&Montage, MontageSectionsKey).ParseIntoArray(Names, TEXT(","));
+		for (const FString& Name : Names)
+		{
+			PreviouslyOwned.Add(FName(*Name));
+		}
+	}
+	TMap<FName, FName> PreviousLinks;
+	{
+		TArray<FString> Pairs;
+		MetaData.GetValue(&Montage, MontageLinksKey).ParseIntoArray(Pairs, TEXT(";"));
+		for (const FString& Pair : Pairs)
+		{
+			FString From, To;
+			if (Pair.Split(TEXT(">"), &From, &To))
+			{
+				PreviousLinks.Add(FName(*From), To.IsEmpty() ? NAME_None : FName(*To));
+			}
+		}
+	}
+
+	// What the Montage Sections track asks for now.
+	struct FWanted { FName Name; float Time; };
+	TArray<FWanted> Wanted;
+	TSet<FName> WantedNames;
+	for (const UAnimBenchMarkerSection* Section : GetTimingSections<UAnimBenchMontageSectionTrack, UAnimBenchMarkerSection>(*Sequence))
+	{
+		const float Time = static_cast<float>(SecondsIntoExport(Section->GetInclusiveStartFrame()));
+		if (Section->MarkerName.IsNone() || Time < 0.0f || Time > Length || WantedNames.Contains(Section->MarkerName))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: montage section '%s' was not exported (no name, a repeated name, or outside the playback range)."),
+				*GetNameSafe(Sequence), *Section->MarkerName.ToString());
+			continue;
+		}
+		Wanted.Add({ Section->MarkerName, Time });
+		WantedNames.Add(Section->MarkerName);
+	}
+
+	// AnimBench's old sections that are no longer on the track go, and so does any section past the end.
+	Montage.CompositeSections.RemoveAll([&](const FCompositeSection& Section)
+	{
+		return (PreviouslyOwned.Contains(Section.SectionName) && !WantedNames.Contains(Section.SectionName)) || Section.GetTime() > Length;
+	});
+	for (const FWanted& Want : Wanted)
+	{
+		const int32 Index = Montage.GetSectionIndex(Want.Name);
+		if (Index == INDEX_NONE)
+		{
+			FCompositeSection Section;
+			Section.SectionName = Want.Name;
+			Section.Link(&Montage, Want.Time);
+			Montage.CompositeSections.Add(Section);
+		}
+		else
+		{
+			Montage.CompositeSections[Index].Link(&Montage, Want.Time);
+		}
+	}
+
+	// A montage plays from its first section, which has to start at 0. A section of AnimBench's at 0 replaces the automatic "Default".
+	const bool bOwnSectionAtStart = Wanted.ContainsByPredicate([](const FWanted& Want) { return Want.Time <= UE_KINDA_SMALL_NUMBER; });
+	if (bOwnSectionAtStart && !WantedNames.Contains(DefaultSection))
+	{
+		Montage.CompositeSections.RemoveAll([](const FCompositeSection& Section) { return Section.SectionName == DefaultSection && Section.GetTime() <= UE_KINDA_SMALL_NUMBER; });
+	}
+	const bool bAnySectionAtStart = Montage.CompositeSections.ContainsByPredicate([](const FCompositeSection& Section) { return Section.GetTime() <= UE_KINDA_SMALL_NUMBER; });
+	if (!bAnySectionAtStart)
+	{
+		const int32 DefaultIndex = Montage.GetSectionIndex(DefaultSection);
+		if (DefaultIndex == INDEX_NONE)
+		{
+			FCompositeSection Section;
+			Section.SectionName = DefaultSection;
+			Section.Link(&Montage, 0.0f);
+			Montage.CompositeSections.Add(Section);
+		}
+		else
+		{
+			Montage.CompositeSections[DefaultIndex].Link(&Montage, 0.0f);
+		}
+	}
+
+	Montage.CompositeSections.Sort([](const FCompositeSection& A, const FCompositeSection& B) { return A.GetTime() < B.GetTime(); });
+
+	// A section without a "next section" ends the montage, so AnimBench chains its sections (and the automatic Default) in time order.
+	// A link changed in the montage editor since the last export is kept; one pointing at a section that is gone is repaired.
+	TMap<FName, FName> NewLinks;
+	for (int32 Index = 0; Index < Montage.CompositeSections.Num(); ++Index)
+	{
+		FCompositeSection& Section = Montage.CompositeSections[Index];
+		const FName TimeNext = Montage.CompositeSections.IsValidIndex(Index + 1) ? Montage.CompositeSections[Index + 1].SectionName : NAME_None;
+		const bool bManaged = WantedNames.Contains(Section.SectionName) || Section.SectionName == DefaultSection;
+		const FName* WrittenBefore = PreviousLinks.Find(Section.SectionName);
+		const bool bChangedByHand = WrittenBefore && *WrittenBefore != Section.NextSectionName;
+		const bool bTargetGone = !Section.NextSectionName.IsNone() && Montage.GetSectionIndex(Section.NextSectionName) == INDEX_NONE;
+		if (bTargetGone || (bManaged && !bChangedByHand))
+		{
+			Section.NextSectionName = TimeNext;
+		}
+		if (bManaged && (!bChangedByHand || bTargetGone))
+		{
+			NewLinks.Add(Section.SectionName, Section.NextSectionName);
+		}
+	}
+
+	MetaData.SetValue(&Montage, MontageSectionsKey, *FString::JoinBy(Wanted, TEXT(","), [](const FWanted& Want) { return Want.Name.ToString(); }));
+	MetaData.SetValue(&Montage, MontageLinksKey, *FString::JoinBy(NewLinks, TEXT(";"), [](const TPair<FName, FName>& Link)
+	{
+		return Link.Key.ToString() + TEXT(">") + (Link.Value.IsNone() ? FString() : Link.Value.ToString());
+	}));
 }
 
 void FAnimBenchToolkit::Export()

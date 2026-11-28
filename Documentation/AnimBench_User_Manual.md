@@ -13,13 +13,14 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 5. [Choosing the character and the Control Rig](#5-choosing-the-character-and-the-control-rig)
 6. [Posing and keying](#6-posing-and-keying)
 7. [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)
-8. [Exporting to an Animation Sequence](#8-exporting-to-an-animation-sequence)
-9. [Undo, saving and reopening](#9-undo-saving-and-reopening)
-10. [Project settings](#10-project-settings)
-11. [Python scripting](#11-python-scripting)
-12. [Packaging your game](#12-packaging-your-game)
-13. [Troubleshooting](#13-troubleshooting)
-14. [Known limitations](#14-known-limitations)
+8. [Notifies, sync markers and montage sections](#8-notifies-sync-markers-and-montage-sections)
+9. [Exporting to an Animation Sequence](#9-exporting-to-an-animation-sequence)
+10. [Undo, saving and reopening](#10-undo-saving-and-reopening)
+11. [Project settings](#11-project-settings)
+12. [Python scripting](#12-python-scripting)
+13. [Packaging your game](#13-packaging-your-game)
+14. [Troubleshooting](#14-troubleshooting)
+15. [Known limitations](#15-known-limitations)
 
 ## 1. Requirements
 
@@ -33,7 +34,7 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 
 **From a zip:** unzip it so that the `AnimBench` folder sits in your project's `Plugins` folder (`YourProject/Plugins/AnimBench/AnimBench.uplugin`), then open the project. If the plugin is not on yet, turn it on in **Edit > Plugins**.
 
-AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#12-packaging-your-game)).
+AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#13-packaging-your-game)).
 
 ## 3. Quick start
 
@@ -100,7 +101,7 @@ Changing the rig replaces the Control Rig track, so its keys are removed. AnimBe
 Many skeletons have bones that are not meant to be posed by hand: IK targets, twist bones, weapon and attach points. On the Basic FK rig their controls clutter the viewport and the timeline, so AnimBench hides them. A hidden control is also switched off: its bone follows the animation underneath, and it cannot be keyed.
 
 - To show them, tick **Show Helper Controls** in the Details panel (it appears while the Basic FK rig is used). Untick it to hide them again. Either way it is one undoable step, and keys you made on helper controls come back when they are shown.
-- Which bones count as helpers is set in **Project Settings > Plugins > AnimBench > Helper Bone Patterns** (see [section 10](#10-project-settings)). A bone is only treated as a helper when every bone below it is one too, so a helper bone with posable children (for example a face attach bone) stays visible.
+- Which bones count as helpers is set in **Project Settings > Plugins > AnimBench > Helper Bone Patterns** (see [section 11](#11-project-settings)). A bone is only treated as a helper when every bone below it is one too, so a helper bone with posable children (for example a face attach bone) stays visible.
 - Characters with many extra bones may need extra patterns. For example, Paragon's TwinBlast also needs `ult_*` and `grenade*`. Even then, a line from a visible bone to its first hidden child is still drawn by Unreal's FK display.
 
 Rigs made for a character are not affected; they have their own designed controls.
@@ -140,7 +141,34 @@ You can stack several animation clips on the Animation track, trim them and blen
 
 > Note: Epic's own "Anim Layers" panel is tied to Level Sequences and is not used here. The layering above is AnimBench's own.
 
-## 8. Exporting to an Animation Sequence
+## 8. Notifies, sync markers and montage sections
+
+The timing of an animation is authored on the timeline too, and Export writes it into the animation and the Montage. Because it lives in the AnimBench Sequence, exporting again never loses it.
+
+On the character's row in the timeline, click **+** (Add) and add any of these tracks:
+
+- **Notifies:** anim notifies and notify states. Click the track's **+** button and pick one; it is added at the playhead:
+  - a named notify the skeleton already knows (such as a footstep), or type a new name and press Enter;
+  - **Notify:** any Anim Notify class, including your project's Blueprint notifies;
+  - **Notify State:** any Anim Notify State class.
+- **Sync Markers:** named markers such as `L` and `R` for foot plants. Click **+**, type the name and press Enter. Names already used on the track are offered too.
+- **Montage Sections:** named sections such as Windup, Hit and Recover, for the exported Montage (see [The Montage](#the-montage)).
+
+Working with them:
+
+- A notify fires at the **start** of its item. A notify state is active for the **length** of its item: drag its ends to change it.
+- Drag items to move them. Copy, paste and delete them like any timeline item. Undo and redo work.
+- Right-click an item > **Properties** to rename it, or to edit a notify's settings (for example the sound of a Play Sound notify).
+- Notifies are blue, sync markers green and montage sections orange.
+
+On export:
+
+- Notifies and sync markers are written into the Animation Sequence on a notify track of their own, named **AnimBench**. Each export replaces what is on that track. Notifies and markers you add in the animation editor on other tracks are kept.
+- A named notify the skeleton does not know yet is added to the skeleton's list of notifies, as the animation editor does, so the skeleton may need saving too.
+- Montage sections replace the sections AnimBench made on the last export. Sections you add in the montage editor stay. AnimBench links its sections in time order, so the Montage plays through them; a link you change in the montage editor is kept. A section at the very start replaces the Montage's automatic "Default" section.
+- Items outside the playback range are not exported; the Output Log says so.
+
+## 9. Exporting to an Animation Sequence
 
 Click **Export** in the toolbar. A save dialog opens:
 
@@ -169,19 +197,19 @@ The **Export** section of the Details panel holds what Export writes besides the
 The Montage is named after the exported animation with Epic's `AM_` prefix (`AS_Punch` plays in `AM_Punch`) and placed in the same folder. Export creates it the first time and **updates it in place** after that:
 
 - AnimBench sets the Montage's first slot track (its slot, and the exported animation as its only segment), its length, its blend times and its preview mesh.
-- Everything else stays as you made it: notifies on the Montage, other slot tracks, its play rate, and sections. A section that now starts after the end of a shorter animation is removed.
+- Everything else stays as you made it: notifies on the Montage, other slot tracks, its play rate, and the sections you added in the montage editor (AnimBench's own sections come from the Montage Sections track, see [chapter 8](#8-notifies-sync-markers-and-montage-sections)). A section that now starts after the end of a shorter animation is removed.
 - If something other than a Montage already has that name, or a Montage for another skeleton, the animation is still exported and a message explains why no Montage was made.
 
 Save the Montage together with the animation.
 
-## 9. Undo, saving and reopening
+## 10. Undo, saving and reopening
 
 - Undo and redo (Ctrl+Z, Ctrl+Y) work for posing, keys, timeline edits, animation clips, and changing the Preview Mesh or the Control Rig. The character in the viewport follows undo and redo.
 - The tab title shows an asterisk (*) when the asset has unsaved changes. Save with Ctrl+S or the save button in the toolbar.
 - Closing the tab does not ask to save; the editor lists unsaved assets when you quit, as for every asset in Unreal.
 - Everything is stored in the AnimBench Sequence asset: the mesh, the rig, keys, animation clips and timeline settings. Reopen it any time to keep working.
 
-## 10. Project settings
+## 11. Project settings
 
 **Project Settings > Plugins > AnimBench** has these settings:
 
@@ -191,7 +219,7 @@ Save the Montage together with the animation.
 
 The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
 
-## 11. Python scripting
+## 12. Python scripting
 
 AnimBench can be driven from editor Python (and from Editor Utility Blueprints) through `unreal.AnimBenchEditorLibrary`. The **Python Editor Script Plugin** must be enabled in your project; blank projects do not have it on by default.
 
@@ -216,7 +244,17 @@ sequence.set_editor_property("export_settings", settings)
 
 When the AnimBench tab is open, changing the mesh or the rig rebuilds the character right away. When it is closed, the setting is stored and the character is built the next time the asset opens.
 
-Keys can be set with Unreal's Sequencer scripting API, because an AnimBench Sequence is a regular movie scene sequence.
+Keys can be set with Unreal's Sequencer scripting API, because an AnimBench Sequence is a regular movie scene sequence. The same API adds notifies, sync markers and montage sections; the track classes are `unreal.AnimBenchNotifyTrack`, `unreal.AnimBenchSyncMarkerTrack` and `unreal.AnimBenchMontageSectionTrack`:
+
+```python
+character = unreal.MovieSceneSequenceExtensions.get_bindings(sequence)[0]
+track = unreal.MovieSceneBindingExtensions.add_track(character, unreal.AnimBenchSyncMarkerTrack)
+marker = unreal.MovieSceneTrackExtensions.add_section(track)
+marker.set_range(12, 13)                         # frame 12
+marker.set_editor_property("marker_name", "L")
+# On a notifies track: set "notify_name", or set "notify" / "notify_state" to a new notify object, for example
+# section.set_editor_property("notify", unreal.new_object(unreal.AnimNotify_PlaySound, outer=section))
+```
 
 The `Documentation/Python` folder of the plugin has three complete examples:
 
@@ -226,7 +264,7 @@ The `Documentation/Python` folder of the plugin has three complete examples:
 
 Run them with **Tools > Execute Python Script**, or paste them into the Output Log with the command box set to **Python**. Edit the paths at the top of each file first.
 
-## 12. Packaging your game
+## 13. Packaging your game
 
 AnimBench is an editor-only plugin. When you cook or package your project:
 
@@ -235,7 +273,7 @@ AnimBench is an editor-only plugin. When you cook or package your project:
 
 Keep the plugin enabled in the project. It does not add code or content to your game.
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 **The viewport says "No character yet" or that the Preview Mesh could not be loaded.**
 Pick a Preview Mesh in the Details panel. If the mesh was moved or deleted, pick it again from its new place.
@@ -258,12 +296,13 @@ Check that auto-key is on in the timeline toolbar. AnimBench turns it on when th
 **After switching to a mesh with a different skeleton, my keys are gone.**
 A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
 
-## 14. Known limitations
+## 15. Known limitations
 
 - Unreal Engine 5.8, Windows only.
 - One character per AnimBench Sequence.
 - Epic's Anim Layers panel does not work with AnimBench Sequences (it is built for Level Sequences). Use the Animation track under the rig instead (see [section 7](#7-animating-on-top-of-an-existing-animation)).
 - Exporting is not an undo step.
+- Notifies do not play while you scrub or play the timeline in AnimBench (no sounds or effects); they show as items on the Notifies track and fire in the exported animation.
 
 ---
 

@@ -38,6 +38,8 @@ public class AnimBenchAuthoring : ModuleRules
 			"Sequencer",
 			"SequencerCore",
 			"AnimationCore",
+			"AnimationBlueprintLibrary",
+			"ClassViewer",
 			"ControlRigEditor",
 			"RigVM",
 			"Persona"

@@ -1,6 +1,7 @@
 // AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
 
 #include "AnimBenchSequence.h"
+#include "AnimBenchTimingTracks.h"
 
 #include "Animation/Skeleton.h"
 #include "Engine/SkeletalMesh.h"
@@ -135,7 +136,10 @@ ETrackSupport UAnimBenchSequence::IsTrackSupportedImpl(TSubclassOf<UMovieSceneTr
 	// Only the tracks that matter for character animation: Control Rig, an existing animation to build on, and root transform.
 	if (InTrackClass == UMovieSceneControlRigParameterTrack::StaticClass()
 		|| InTrackClass == UMovieSceneSkeletalAnimationTrack::StaticClass()
-		|| InTrackClass == UMovieScene3DTransformTrack::StaticClass())
+		|| InTrackClass == UMovieScene3DTransformTrack::StaticClass()
+		|| InTrackClass == UAnimBenchNotifyTrack::StaticClass()
+		|| InTrackClass == UAnimBenchSyncMarkerTrack::StaticClass()
+		|| InTrackClass == UAnimBenchMontageSectionTrack::StaticClass())
 	{
 		return ETrackSupport::Supported;
 	}

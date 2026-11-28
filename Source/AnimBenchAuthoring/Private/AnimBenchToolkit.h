@@ -162,6 +162,18 @@ private:
 	/** Root motion, loop and additive settings from ExportSettings, written onto the exported animation. */
 	void ApplyExportSettings(UAnimSequence& Target);
 	/**
+	 * Writes the Notifies and Sync Markers tracks into the exported animation, on its own notify track named "AnimBench". What
+	 * AnimBench wrote before is replaced; notifies and markers on other notify tracks (added in the animation editor) stay.
+	 */
+	void WriteNotifiesAndSyncMarkers(UAnimSequence& Target);
+	/** Seconds from the start of the export (the playback range) to a frame of the timeline. */
+	double SecondsIntoExport(FFrameNumber Frame) const;
+	/**
+	 * Writes the Montage Sections track into the Montage. Sections and "next section" links AnimBench wrote before (recorded in the
+	 * Montage package's editor-only metadata) are replaced; sections added in the montage editor, and links changed there, stay.
+	 */
+	void WriteMontageSections(UAnimMontage& Montage, float Length);
+	/**
 	 * Creates the Montage next to the exported animation (AS_Punch plays in AM_Punch), or updates the one that is there: AnimBench sets
 	 * its first slot track (slot name and one segment playing the animation), its length, blend times and preview mesh, and removes
 	 * sections that fall past the new end. Notifies, other slot tracks and sections inside the animation are left alone.
