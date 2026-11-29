@@ -8,3 +8,6 @@ DerivedDataCache/
 *.VC.db
 *.VC.opendb
 .vsconfig
+
+__pycache__/
+*.pyc
