@@ -70,21 +70,28 @@ Status words: **done**, **partial** (works, not finished), **not started**.
 
 ### Scripting tools (from the original plan; the owner will decide what goes in version 1)
 
-These are the Blueprint and Python tools from the Apex Meridian code, described in `AnimationEditorTools_Plugin_Handoff.md`. They are ranked below the authoring work. Nothing here exists in AnimBench yet. A second Editor module, `AnimBenchScripting`, is reserved for them.
+These are the Blueprint and Python tools from the Apex Meridian code, described in `AnimationEditorTools_Plugin_Handoff.md`. They are ranked below the authoring work. They live in the second Editor module, `AnimBenchScripting` (built for ranks 19, 20, 22 and 23 on 2026-11-28; the rest is still in Apex Meridian only).
 
 | Rank | Feature | Why | Status | Size | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 19 | **Clean up and rename the existing code** | Prerequisite for everything below. | not started | M | Remove `Apex` names and game-specific comments, one log category, Python names change with class names, license header on every file. Copy the code, do not move it. |
-| 20 | **Animation sequence tools** | Bulk settings, foot sync markers, move speed, notifies at markers, rebuild missing notify states, curve windows. | not started | M to L | |
+| 19 | **Clean up and rename the existing code** | Prerequisite for everything below. | done | M | Done for what ranks 20, 22 and 23 brought over (issue #18): module `AnimBenchScripting` (Editor, Win64, depends on `AnimBenchAuthoring` for `LogAnimBench`); one library per asset kind, `UAnimBench<Kind>Library` (Python `unreal.AnimBench<Kind>Library`), Blueprint category `AnimBench|<Kind>`; function names kept from Apex Meridian; no `Apex`, game names or `/Game/_Game` paths; the plugin header and `LogAnimBench`; plain undo names. The other Apex files are copied with their own ranks (21, 24 to 27), under the same rules. |
+| 20 | **Animation sequence tools** | Bulk settings, foot sync markers, move speed, notifies at markers, rebuild missing notify states, curve windows. | done | M to L | `unreal.AnimBenchAnimSequenceLibrary` (issue #19). The foot detection was rewritten: Apex Meridian's height-only test counted the end of each swing as planted, so move speed read about half and markers were early. Now: root travel for root motion clips (exact: 300 / 600 cm/s for the Unarmed walks and jogs), planted-foot sliding speed for in-place clips (3 to 8 % under the root speed, from foot slip in the clips); markers within a frame of Epic's hand-placed L / R markers on MF_Unarmed_Walk_Fwd. Refuses the "AnimBench" notify track (Export owns it). |
 | 21 | **Reports and lint** | `DescribeAnimAsset` and `LintAnimFolder` find wrong skeletons, mixed additive blend spaces and similar mistakes. | not started | M | Could also run as part of export (a later phase of the original plan). |
-| 22 | **Blend space tools** | Create and edit blend spaces from script. | not started | M | |
-| 23 | **Skeleton tools** | Slots, virtual bones, copy blend profiles. | not started | S to M | |
+| 22 | **Blend space tools** | Create and edit blend spaces from script. | done | M | `unreal.AnimBenchBlendSpaceLibrary` (issue #21). Fixes over Apex Meridian: a refused sample no longer widens the axis (the engine's AddSample does), rescaling no longer drops samples that move onto a place another sample is leaving, and a 1D blend space refuses axis 1. |
+| 23 | **Skeleton tools** | Slots, virtual bones, copy blend profiles. | done | S to M | `unreal.AnimBenchSkeletonLibrary` (issue #22), plus read-only lists (slots, virtual bones, blend profiles and their bone scales) that the tests needed and scripts can use to check before adding. |
 | 24 | **Anim Blueprint graph, state machine and anim layer tools** | Editor Python cannot create graph nodes; these fill the gap. | not started | L | |
 | 25 | **Property text and simple asset creation** | Read or write any property as text; create assets without factories (factories from Python can crash the editor). | not started | S | |
 | 26 | **Chooser compile** | Recompile chooser tables after edits. | not started | S | Needs the `Chooser` plugin declared as a dependency, or its own optional module. |
 | 27 | **Physics asset pair collision** | Turn collision between body pairs on or off (the engine has no script call). | not started | S | |
 | 28 | **Cascadeur-style checks** | Start and end pose match, speed match between clips, attack phase markers, import presets, lint for upper-body clips. | not started | M each | Proposals from the original plan; the owner decides which matter. |
 | 29 | **Physics asset builder** | Fits capsules from skin weights, sets joint limits, tests ragdolls. The method is documented in the original plan. | not started | XL | |
+
+### New, not ranked yet (proposed 2026-11-28)
+
+| Issue | Feature | Size | Notes |
+| --- | --- | --- | --- |
+| #38 | **Scripting tools on menus** | M | AnimBench toolbar "Timing" menu (foot sync markers, footstep notifies, move speed on the AnimBench tracks) and Content Browser right-click > AnimBench on sequences, blend spaces and skeletons. Owner picks the items. |
+| #39 | **Preview attachments** (a weapon or prop on a socket) | M | Recommended: show the Skeleton's and mesh's own preview attachments, plus a per-asset list (mesh, socket or bone, offset), with Epic's Skeleton editor for sockets. Epic's skeleton tree panel needs Persona's preview scene, which AnimBench does not use. |
 
 ### Engineering and later
 

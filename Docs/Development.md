@@ -4,8 +4,10 @@ Internal. Not shipped (see `Config/FilterPlugin.ini`): buyers get `README.md`, `
 
 ## Where things are
 
-- `Source/AnimBenchAuthoring`: the only module, Editor type, so nothing ships in a game build.
+- `Source/AnimBenchAuthoring`: the authoring asset and tab. Editor type, so nothing ships in a game build.
+- `Source/AnimBenchScripting`: the scripting libraries for Animation Sequences, Blend Spaces and Skeletons (issues #18, #19, #21, #22). Editor type; depends on `AnimBenchAuthoring` only for `LogAnimBench`.
 - `Documentation/`: the user manual and the Python examples. Shipped.
+- `Docs/Tests/`: test scripts for the scripting tools (`test_19_...`, `test_21_...`, `test_22_...`). Run with Tools > Execute Python Script; each copies what it needs into `/Game/_AnimBenchTest`, shows PASS / FAIL in a dialog, and changes nothing outside that folder. A start on rank 31 (automated tests).
 - `Docs/`: internal notes. [Features.md](Features.md) is the ranked plan and the record of what was checked; [Phase0_Notes.md](Phase0_Notes.md) and [Phase1_Notes.md](Phase1_Notes.md) are the spike notes.
 - Issues and the project board: GitHub `realchrisparker/AnimBench`, project "AnimBench".
 
@@ -13,7 +15,7 @@ Internal. Not shipped (see `Config/FilterPlugin.ini`): buyers get `README.md`, `
 
 - Brand and plugin: `AnimBench` (one word everywhere; "Anim Bench" only in listing text and tags, for search).
 - Class prefix: `AB`.
-- Module: `AnimBenchAuthoring`. `AnimBenchScripting` is reserved for the editor scripting tools, if they are added.
+- Modules: `AnimBenchAuthoring` (authoring) and `AnimBenchScripting` (scripting tools). Scripting libraries are `UAnimBench<Kind>Library`, Python `unreal.AnimBench<Kind>Library`, Blueprint category `AnimBench|<Kind>`; function names copied from Apex Meridian are kept (rules in issue #18).
 - Authoring asset: `UAnimBenchSequence`, shown as "AnimBench Sequence".
 - Blueprint and Python category root: `AnimBench|...`.
 - Log category: `LogAnimBench`.

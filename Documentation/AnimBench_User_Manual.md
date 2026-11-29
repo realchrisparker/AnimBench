@@ -18,9 +18,10 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 10. [Undo, saving and reopening](#10-undo-saving-and-reopening)
 11. [Project settings](#11-project-settings)
 12. [Python scripting](#12-python-scripting)
-13. [Packaging your game](#13-packaging-your-game)
-14. [Troubleshooting](#14-troubleshooting)
-15. [Known limitations](#15-known-limitations)
+13. [Scripting tools: sequences, blend spaces and skeletons](#13-scripting-tools-sequences-blend-spaces-and-skeletons)
+14. [Packaging your game](#14-packaging-your-game)
+15. [Troubleshooting](#15-troubleshooting)
+16. [Known limitations](#16-known-limitations)
 
 ## 1. Requirements
 
@@ -34,7 +35,7 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 
 **From a zip:** unzip it so that the `AnimBench` folder sits in your project's `Plugins` folder (`YourProject/Plugins/AnimBench/AnimBench.uplugin`), then open the project. If the plugin is not on yet, turn it on in **Edit > Plugins**.
 
-AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#13-packaging-your-game)).
+AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#14-packaging-your-game)).
 
 ## 3. Quick start
 
@@ -64,15 +65,13 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 - **Pose Library:** saved poses to reuse (see [Pose Library](#pose-library)).
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
-The toolbar has these AnimBench tools:
+After Save and Browse, the toolbar has these AnimBench tools, in groups separated by a line:
 
-- **Frame Character** points the camera at the character.
-- **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
-- **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)).
-- **Pose** copies, pastes and mirrors poses.
-- **Tween** and its slider make in-between poses from the keys around the playhead.
-- **Onion Skin** shows ghosts of the character on nearby frames, and the paths of the selected controls.
-- **Export** bakes the animation into an Animation Sequence asset.
+- **Output:** **Export** bakes the animation into an Animation Sequence asset.
+- **Source animation:** **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
+- **Posing and keying:** **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)); **Pose** copies, pastes and mirrors poses.
+- **In-betweens:** **Tween** and its slider make in-between poses from the keys around the playhead.
+- **View:** **Frame Character** points the camera at the character; **Onion Skin** shows ghosts of the character on nearby frames, and the paths of the selected controls.
 
 **Playback** (Details panel): the **Playback Range** is the frames Export bakes, the same as the timeline's green and red markers; the line under it gives its length. **Fit to Clips** sets it to the animation clips, **Fit to Keys** from the first key to the last. **Loop Playback** makes the timeline play the range over and over (only the preview; whether the exported animation loops is **Export > Loop**).
 
@@ -385,15 +384,87 @@ marker.set_editor_property("marker_name", "L")
 # section.set_editor_property("notify", unreal.new_object(unreal.AnimNotify_PlaySound, outer=section))
 ```
 
-The `Documentation/Python` folder of the plugin has three complete examples:
+The `Documentation/Python` folder of the plugin has complete examples:
 
 - `01_create_sequence.py`: create an AnimBench Sequence for a mesh, give it the best-fitting rig, and open it.
 - `02_key_a_control.py`: key a control's rotation at two frames.
 - `03_batch_export.py`: export every AnimBench Sequence in a folder to an Animation Sequence next to it.
+- `04_prepare_locomotion_clips.py`, `05_build_locomotion_blend_space.py`, `06_set_up_skeleton.py`: the scripting tools of [section 13](#13-scripting-tools-sequences-blend-spaces-and-skeletons).
 
 Run them with **Tools > Execute Python Script**, or paste them into the Output Log with the command box set to **Python**. Edit the paths at the top of each file first.
 
-## 13. Packaging your game
+## 13. Scripting tools: sequences, blend spaces and skeletons
+
+Besides AnimBench Sequences, AnimBench has script functions for the animation assets you already have: Animation Sequences, Blend Spaces and Skeletons. They do jobs that otherwise mean clicking through each asset by hand, and that Unreal's own Python API cannot do. Call them from editor Python or from Editor Utility Blueprints (category **AnimBench**).
+
+They all work the same way:
+
+- **One undo step each.** Ctrl+Z in the editor (or `TRANSACTION UNDO`) reverses the last call.
+- **Nothing is saved for you.** The changed asset is marked as changed; save it, for example with `unreal.EditorAssetLibrary.save_loaded_asset(asset)`.
+- **Bad input changes nothing.** When a call cannot do what was asked (a bone that is missing, a sample point that is taken), it returns `False`, `0`, `-1`, an empty list or `None`, writes the reason to the Output Log (`LogAnimBench`), and leaves the asset as it was.
+- **The "AnimBench" notify track is left alone.** AnimBench's Export rewrites that track every time, so the functions that add markers or notifies refuse to write there.
+- In Python, a function that returns `True`/`False` and also gives values back returns only the values, or `None` when it fails: `speed = get_anim_move_speed(clip)` is a tuple `(velocity, speed, direction)` or `None`.
+
+### Animation Sequences
+
+`unreal.AnimBenchAnimSequenceLibrary`:
+
+| Function | What it does |
+| --- | --- |
+| `apply_sequence_settings(sequences, settings)` | Writes settings onto many sequences at once, then rebuilds each one once (as an edit in the Details panel does). `settings` is an `unreal.AnimBenchAnimSequenceSettings`; only the fields whose `override_...` flag is on are written: root motion, root lock, force root lock, loop, rate scale, additive type and base pose, interpolation, bone and curve compression. A sequence whose skeleton differs from the base pose clip's is skipped. Returns how many sequences changed. |
+| `add_foot_sync_markers(sequence, left_foot_bone="foot_l", right_foot_bone="foot_r", left_marker="LeftFootDown", right_marker="RightFootDown", track_name="Sync")` | Finds where each foot plants in a looping locomotion clip and adds a sync marker there. Markers with those names are replaced, so it can run again. Returns how many markers it added. |
+| `get_anim_move_speed(sequence, left_foot_bone="foot_l", right_foot_bone="foot_r", mesh_forward_yaw=90)` | How fast (cm/s) and which way (degrees: 0 forward, 90 right, -90 left, 180 back) a clip travels. A clip with root motion is measured from its root, exactly; an in-place clip from its planted feet. `mesh_forward_yaw` is the way the character faces in mesh space: 90 for the UE5 Mannequin, 0 for a mesh that faces +X. |
+| `add_notifies_at_sync_markers(sequence, marker_names, notify_class, notify_track_name="Footsteps", clear_track=True)` | Adds a notify of `notify_class` at every sync marker with one of the names, for example footsteps at LeftFootDown and RightFootDown. `clear_track` empties the track first, so running it again does not double the notifies. |
+| `replace_notify_states(asset, notify_name, notify_state_class)` | Gives every notify with that name a new notify state of `notify_state_class`, keeping its time, length and track. For notifies whose Blueprint class went missing (common after migrating content from a sample project). Works on sequences and montages. Returns the new notify states, so you can set their properties. |
+| `set_curve_windows(sequence, curve_name, windows, blend_time=0.1, inside_value=1, outside_value=0)` | Rewrites a float curve as `inside_value` during each time window and `outside_value` elsewhere, ramping over `blend_time` seconds at each edge. Windows are `unreal.Vector2D(start, end)` in seconds; windows closer than two ramps merge. For gating curves, such as turning hand IK off during a reload. Works on sequences and montages. |
+
+The settings enums that Blueprints cannot use are set from Python:
+
+```python
+settings = unreal.AnimBenchAnimSequenceSettings()
+settings.set_editor_property("override_loop", True)
+settings.set_editor_property("loop", True)
+settings.set_editor_property("override_root_motion_root_lock", True)
+settings.set_editor_property("root_motion_root_lock", unreal.RootMotionRootLock.ANIM_FIRST_FRAME)
+settings.set_editor_property("override_additive", True)
+settings.set_editor_property("additive_anim_type", unreal.AdditiveAnimationType.AAT_LOCAL_SPACE_BASE)
+settings.set_editor_property("ref_pose_type", unreal.AdditiveBasePoseType.ABPT_ANIM_FRAME)
+settings.set_editor_property("ref_pose_seq", unreal.load_asset("/Game/Animations/Idle"))
+changed = unreal.AnimBenchAnimSequenceLibrary.apply_sequence_settings(clips, settings)
+```
+
+**How the feet are read.** A foot counts as planted when it is near its lowest point and has stopped moving over the ground: relative to the root it slides back at the same speed as on the other planted frames. A sync marker goes on the first planted frame of each step. On the Mannequin's walks the markers land within a frame of the markers Epic placed by hand. For an in-place clip the speed is how fast the planted feet slide; clips whose feet slip a little on the ground read a few percent slow. An idle (no travel, feet that do not step) returns `None`.
+
+### Blend Spaces
+
+`unreal.AnimBenchBlendSpaceLibrary`. Axis 0 is the horizontal axis, axis 1 the vertical one; a Blend Space 1D only has axis 0.
+
+| Function | What it does |
+| --- | --- |
+| `create_blend_space(package_path, asset_name, skeleton, one_dimensional=False)` | Creates an empty Blend Space (or Blend Space 1D) for a skeleton, previewing on the skeleton's preview mesh. Use it instead of `AssetTools.create_asset` with a blend space factory, which can crash the editor from Python. Returns the new asset, or `None` when the path is not valid or an asset is already there. |
+| `set_blend_space_axis(blend_space, axis, display_name, min, max, grid_num=4, snap_to_grid=False, wrap_input=False)` | Sets an axis: label, range, grid divisions, snapping and wrapping. Samples are not moved; one outside the new range turns invalid (red in the blend space editor). Wrap Input suits angles such as Direction, -180 to 180. |
+| `rescale_blend_space_axis(blend_space, axis, min, max)` | Changes an axis range and moves every sample with it, so samples keep their relative places. Samples within 5 % of an end go onto the end. Refused, with no change, when two samples would land on the same point. |
+| `add_blend_space_sample(blend_space, animation, x, y=0, rate_scale=1)` | Adds an animation at a point and rebuilds the blend space. Returns the sample's index, or -1 when it is refused: a sample is already at that point, the point is outside the axis ranges (widen the axis first; the blend space is not widened for you), the animation is on another skeleton, or its additive type does not suit the blend space. |
+| `clear_blend_space_samples(blend_space)` | Removes every sample and keeps the axes. |
+
+Example 5 puts these together with `get_anim_move_speed`: it measures every walk and jog and places each one at its own direction and speed.
+
+### Skeletons
+
+`unreal.AnimBenchSkeletonLibrary`:
+
+| Function | What it does |
+| --- | --- |
+| `add_skeleton_slot(skeleton, slot_name, group_name="DefaultGroup")` | Adds a montage slot (for example `UpperBody`, so attacks can play over locomotion) to a slot group, creating the group if needed. The slot then appears in AnimBench's **Montage Slot** export setting. Returns `True` when the slot is already in that group; `False` when it is in another group (move it in the Skeleton editor's Anim Slot Manager). |
+| `add_virtual_bone(skeleton, source_bone, target_bone, bone_name)` | Adds a virtual bone parented to `source_bone` that follows `target_bone`, for bones a mesh lacks: IK foot and hand bones, an aim target, a weapon point. `bone_name` is given without the "VB " prefix, which is added (`ik_foot_l` becomes `VB ik_foot_l`). Every mesh on the skeleton gets it. Refused when a bone is missing, the two bones are the same, or a virtual bone already has that name or that pair of bones. A virtual bone can be the source of another. |
+| `copy_blend_profiles(source, target)` | Copies every blend profile (and blend mask) from one skeleton to another: name, mode and per-bone scales. A profile with the same name on the target is overwritten. Bones the target lacks are skipped and listed in the Output Log. Returns how many profiles were copied. |
+| `get_skeleton_slots(skeleton)` | The skeleton's slots, as a dict of slot name to group name. |
+| `get_virtual_bones(skeleton)` | The virtual bones, each with `name`, `source_bone` and `target_bone`. |
+| `get_blend_profile_names(skeleton)`, `get_blend_profile_bone_scales(skeleton, profile_name)` | The blend profiles' names, and one profile's mode (`TimeFactor`, `WeightFactor` or `BlendMask`) with its bone-to-scale dict (`None` when there is no such profile). |
+
+Real bones cannot be added, removed or moved: they come from the mesh, which is made in a 3D package.
+
+## 14. Packaging your game
 
 AnimBench is an editor-only plugin. When you cook or package your project:
 
@@ -402,7 +473,7 @@ AnimBench is an editor-only plugin. When you cook or package your project:
 
 Keep the plugin enabled in the project. It does not add code or content to your game.
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 **The viewport says "No character yet" or that the Preview Mesh could not be loaded.**
 Pick a Preview Mesh in the Details panel. If the mesh was moved or deleted, pick it again from its new place.
@@ -425,7 +496,7 @@ Check that auto-key is on in the timeline toolbar. AnimBench turns it on when th
 **After switching to a mesh with a different skeleton, my keys are gone.**
 A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
 
-## 15. Known limitations
+## 16. Known limitations
 
 - Unreal Engine 5.8, Windows only.
 - One character per AnimBench Sequence.

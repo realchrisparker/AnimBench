@@ -1975,13 +1975,16 @@ void FAnimBenchToolkit::ExtendToolbar()
 		GetToolkitCommands(),
 		FToolBarExtensionDelegate::CreateLambda([this](FToolBarBuilder& ToolbarBuilder)
 		{
+			// Grouped by kind, a separator between groups: output | source animation | posing and keying | in-betweens | view.
+			// (The Asset section before this one already ends with a separator.)
 			ToolbarBuilder.AddToolBarButton(
-				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::FrameCharacter)),
+				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::Export)),
 				NAME_None,
-				LOCTEXT("FrameCharacter", "Frame Character"),
-				LOCTEXT("FrameCharacterTooltip", "Point the camera at the character."),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"));
+				LOCTEXT("Export", "Export"),
+				LOCTEXT("ExportTooltip", "Bake the animation (the layered rig and any animation under it) into an Animation Sequence asset. Choosing an existing asset replaces its contents."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"));
 
+			ToolbarBuilder.AddSeparator();
 			ToolbarBuilder.AddComboButton(
 				FUIAction(),
 				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeBaseAnimationMenu),
@@ -1989,6 +1992,7 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("BaseAnimationTooltip", "Pick an animation to build on. It goes under the Control Rig at frame 0, replacing the animation clips that are there, and the playback range is set to its length."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.AnimSequence"));
 
+			ToolbarBuilder.AddSeparator();
 			ToolbarBuilder.AddToolBarButton(
 				FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
 				{
@@ -2013,8 +2017,17 @@ void FAnimBenchToolkit::ExtendToolbar()
 			// Tween tool picker, slider and overshoot toggle.
 			if (Tween)
 			{
+				ToolbarBuilder.AddSeparator();
 				Tween->AddToToolbar(ToolbarBuilder);
 			}
+
+			ToolbarBuilder.AddSeparator();
+			ToolbarBuilder.AddToolBarButton(
+				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::FrameCharacter)),
+				NAME_None,
+				LOCTEXT("FrameCharacter", "Frame Character"),
+				LOCTEXT("FrameCharacterTooltip", "Point the camera at the character."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"));
 
 			ToolbarBuilder.AddComboButton(
 				FUIAction(),
@@ -2022,13 +2035,6 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("OnionSkinMenu", "Onion Skin"),
 				LOCTEXT("OnionSkinMenuTooltip", "Onion skin (see-through copies of the character on frames around the playhead) and trajectories (the paths of the selected controls)."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.ToggleReferencePose"));
-
-			ToolbarBuilder.AddToolBarButton(
-				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::Export)),
-				NAME_None,
-				LOCTEXT("Export", "Export"),
-				LOCTEXT("ExportTooltip", "Bake the animation (the layered rig and any animation under it) into an Animation Sequence asset. Choosing an existing asset replaces its contents."),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"));
 		}));
 	AddToolbarExtender(Extender);
 }

@@ -8,6 +8,7 @@ AnimBench gives every animation its own asset and its own tab: the character, it
 - The Control Rig is always a layer, so you can adjust existing animations instead of starting over.
 - Box select, undo and redo, auto-key, Sequencer's curve editor.
 - Python scripting through `unreal.AnimBenchEditorLibrary`.
+- Script tools for the animation assets you already have: foot sync markers, move speed and footstep notifies on Animation Sequences, building Blend Spaces, and montage slots, virtual bones and blend profiles on Skeletons.
 - Editor only: nothing is added to your packaged game except the animations you export.
 
 Unreal Engine 5.8, Windows.
