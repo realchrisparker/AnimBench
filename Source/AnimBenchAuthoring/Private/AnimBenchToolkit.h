@@ -121,6 +121,31 @@ public:
 	bool MirrorPose();
 	bool HasCopiedPose() const;
 
+	/** True when the character uses the Basic FK rig. */
+	bool UsesFKRig() const;
+	/** True when any of the Control Rig's controls are selected. */
+	bool HasSelectedControls() const;
+	/** The kind of pose asset the Pose Library saves and applies for the current rig: AnimBench FK Pose or Epic's Control Rig Pose. */
+	UClass* GetLibraryPoseClass() const;
+	/**
+	 * Saves the pose at the playhead to the Pose Library (Project Settings > AnimBench > Pose Library Folder, in Category's sub-folder) as
+	 * Name, with a thumbnail taken from the viewport: the selected controls (bOnlySelected) or all of them. An existing pose of that name
+	 * is replaced with bReplace, otherwise the new pose gets a unique name. Returns the pose asset (marked to be saved), or null with
+	 * OutError.
+	 */
+	UObject* SavePoseToLibrary(const FString& Name, const FString& Category, bool bOnlySelected, bool bReplace, FText& OutError);
+	/** The package a library pose of that name and category would have, or empty with OutError when the name or category is not valid. */
+	static FString GetLibraryPosePackage(const FString& Name, const FString& Category, FText& OutError);
+	/**
+	 * Pastes a library pose at the playhead and keys it (mirrored when asked), as one undoable step. Controls the pose has that this
+	 * character lacks are skipped and counted in OutMessage. False with OutMessage when the pose cannot be used with this rig.
+	 */
+	bool ApplyLibraryPose(UObject* Pose, bool bMirrored, FText& OutMessage);
+	/** Puts a library pose on the pose clipboard and picks Blend to Copied Pose on the tween slider, ready to drag. */
+	bool CopyLibraryPose(UObject* Pose, FText& OutError);
+	/** Selects the controls a library pose has values for. */
+	bool SelectLibraryPoseControls(UObject* Pose);
+
 	/**
 	 * Blends the pose at the playhead with a tween tool, the same as the toolbar's tween slider, as one undoable step: the selected
 	 * controls, or every control when none is selected. Amount -1 to 1 is the slider's -100 % to +100 % (up to -2 / 2 overshoots).
@@ -169,6 +194,9 @@ private:
 	TSharedRef<SDockTab> SpawnTab_Viewport(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_Details(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_Timeline(const FSpawnTabArgs& Args);
+	TSharedRef<SDockTab> SpawnTab_PoseLibrary(const FSpawnTabArgs& Args);
+	/** Takes the viewport (without controls, gizmos or onion skin) as the asset's Content Browser thumbnail. */
+	void CapturePoseThumbnail(UObject* Asset);
 
 	void ExtendToolbar();
 	/** The Base Animation toolbar menu: a picker of the animations that fit the character, and a way to remove the clips. */
@@ -341,6 +369,7 @@ private:
 	static const FName ViewportTabId;
 	static const FName DetailsTabId;
 	static const FName TimelineTabId;
+	static const FName PoseLibraryTabId;
 	/** Sequencer's curve editor tab (the name Sequencer looks for). */
 	static const FName SequencerCurvesTabId;
 };

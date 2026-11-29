@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "ControlRigAssetReference.h"
 #include "Engine/DeveloperSettings.h"
+#include "Engine/EngineTypes.h"
 #include "AnimBenchSettings.generated.h"
 
 class UControlRig;
@@ -47,6 +48,16 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Basic FK Rig")
 	bool bHideUnskinnedBones = true;
 
+	/**
+	 * Where the Pose Library keeps its poses. Its sub-folders are the library's categories (Stances, Hits, Hands...). Rigs like
+	 * CR_Mannequin_Body save Epic's Control Rig Pose assets, the Basic FK rig saves AnimBench FK Pose assets.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Pose Library", meta = (ContentDir))
+	FDirectoryPath PoseLibraryFolder;
+
 	/** True when the bone's name matches one of HelperBonePatterns. */
 	bool IsHelperBone(const FName& BoneName) const;
+
+	/** The Pose Library folder as a long package path (for example /Game/AnimBench/Poses). */
+	FString GetPoseLibraryFolder() const;
 };

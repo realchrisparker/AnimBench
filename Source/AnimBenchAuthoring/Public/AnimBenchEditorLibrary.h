@@ -126,6 +126,35 @@ public:
 	static bool MirrorPose(UAnimBenchSequence* Sequence);
 
 	/**
+	 * Saves the pose at the playhead to the Pose Library (Project Settings > AnimBench > Pose Library Folder; Category is a sub-folder,
+	 * may be empty), with a thumbnail from the viewport, the same as the panel's Save Pose: the selected controls with bOnlySelected,
+	 * otherwise all of them. A pose of the same name is replaced with bReplace, otherwise the new one gets a numbered name. The asset is
+	 * created but not saved to disk. Returns the pose asset (an AnimBench FK Pose for the Basic FK rig, a Control Rig Pose otherwise).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library", meta = (AdvancedDisplay = "bReplace"))
+	static UObject* SavePoseToLibrary(UAnimBenchSequence* Sequence, const FString& Name, const FString& Category, bool bOnlySelected = false, bool bReplace = false);
+
+	/** Pastes a library pose at the playhead and keys it (mirrored when asked), the same as the panel's Paste. Undoable. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
+	static bool ApplyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, bool bMirrored = false);
+
+	/** Puts a library pose on the pose clipboard, so BlendPose with BlendToCopiedPose (or Paste Pose) uses it. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
+	static bool CopyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose);
+
+	/** Selects the controls a library pose has values for. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
+	static bool SelectLibraryPoseControls(UAnimBenchSequence* Sequence, UObject* Pose);
+
+	/** Object paths of the poses in the Pose Library (both kinds), in Category's sub-folder and below, or in the whole library when empty. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
+	static TArray<FString> ListLibraryPoses(const FString& Category);
+
+	/** The Pose Library folder (Project Settings > AnimBench), for example /Game/AnimBench/Poses. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
+	static FString GetPoseLibraryFolder();
+
+	/**
 	 * Blends the pose at the playhead with a tween tool and keys it, the same as the toolbar's tween slider: the selected controls, or
 	 * every control when none is selected. Amount -1 to 1 is the slider's -100 % to +100 % (up to -2 / 2 overshoots). The tab must be
 	 * open. Undoable. False when there is nothing to blend (no keys before and after the playhead, or nothing copied).

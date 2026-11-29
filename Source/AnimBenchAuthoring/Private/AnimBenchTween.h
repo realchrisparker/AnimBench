@@ -50,6 +50,9 @@ public:
 	 */
 	bool BlendOnce(EAnimBenchTweenTool Tool, float Amount) const;
 
+	/** Picks Tool in the toolbar's tool picker. */
+	void SelectTool(EAnimBenchTweenTool Tool) const;
+
 private:
 	TSharedRef<UE::TweeningUtilsEditor::FTweenModelArray> Models;
 	TUniquePtr<UE::TweeningUtilsEditor::FTweenControllers> Controllers;

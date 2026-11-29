@@ -50,15 +50,18 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 ## 4. The AnimBench tab
 
 ```
-+------------------------------+-------------+
-|           Viewport           |   Details   |
-+------------------------------+-------------+
-|           Timeline (Sequencer)             |
-+--------------------------------------------+
++------------------------------+--------------+
+|                              |   Details    |
+|           Viewport           |              |
+|                              +--------------+
++------------------------------+ Pose Library |
+|     Timeline (Sequencer)     |              |
++------------------------------+--------------+
 ```
 
 - **Viewport:** the character with its Control Rig controls. The camera works as in other editor viewports (see [Posing and keying](#6-posing-and-keying)).
 - **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings.
+- **Pose Library:** saved poses to reuse (see [Pose Library](#pose-library)).
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
 The toolbar has these AnimBench tools:
@@ -146,6 +149,26 @@ A left drag without Alt is a box select, not a camera move, as in Epic's Control
 - **Mirror Pose** mirrors the whole pose at the playhead (left onto right and right onto left) and keys it.
 
 Each paste is one undo step. Left and right are matched by name, with the rules in **Project Settings > Engine > Animation > Mirroring** (`_l` and `_r`, `Left` and `Right`, and similar). Mirroring assumes the character's reference pose is symmetric, as it is for most characters. With the Basic FK rig, poses are pasted and mirrored as the character looks, so the animation underneath is included.
+
+### Pose Library
+
+The **Pose Library** panel (under Details) keeps poses you reuse: stances, guards, hit reactions, hand poses such as a fist or a gun grip. Each pose is an asset in your project with a picture of the pose, so it is saved, shared through source control and usable in every AnimBench Sequence.
+
+- **Save Pose** saves the pose at the playhead. Give it a name and, if you like, a **category** (a sub-folder such as Stances, Hits or Hands; `Combat/Hits` makes nested folders). With **Selected controls only** ticked (the default when controls are selected) only those controls are saved, for example a hand pose. The picture is the middle of the viewport, made square, without the controls or the onion skin: frame the pose the way you want it pictured before saving. A name that is already used asks whether to replace that pose or keep both. New poses are not saved to disk until you save them (File > Save All).
+- The panel shows the poses of the category picked in its drop-down (**All poses** shows every category), as thumbnails, with a search box. Right-click a pose for the same actions, and **Show in Content Browser** to rename, move or delete it.
+- **Paste** (or double-click a pose) keys the pose at the playhead. Controls the pose has no value for are left as they are, so a hand pose changes only the hand.
+- **Paste Mirrored** pastes it onto the other side (a left-hand grip onto the right hand), with the same mirror rules as the Pose menu.
+- **Blend** gets the pose ready to mix in: the tween slider switches to **Blend to Copied Pose**, so dragging it right blends in more of the library pose (see Tween below).
+- **Select Controls** selects the controls the pose has values for.
+
+Each paste is one undo step. The poses are kept in **Project Settings > Plugins > AnimBench > Pose Library Folder** (`/Game/AnimBench/Poses` by default); its sub-folders are the categories.
+
+Two kinds of pose asset are used, and the panel shows the kind that fits the character's rig:
+
+- With rigs such as `CR_Mannequin_Body`, poses are Epic's **Control Rig Pose** assets, the same kind Epic's Pose Library uses in the level editor's Animation mode.
+- With the Basic FK rig, poses are **AnimBench FK Pose** assets: each bone as the character looked (an animation underneath included), which is what makes mirroring exact on the FK rig.
+
+A pose works on any character whose rig has controls of the same names (the UE5 Mannequins Manny and Quinn, for example). Controls the character does not have are skipped, and a message says how many.
 
 **Tween** (toolbar): makes in-between poses. Key the main poses of a move, put the playhead on a frame between two of them, and drag the slider. The pose at the playhead changes as you drag and is keyed. It works on the selected controls, or on every control when none is selected, and each drag is one undo step. The slider is Epic's tween slider, the same one Animation mode has in the level editor. Pick the tool from the **Tween** menu:
 
@@ -278,6 +301,7 @@ Save the Montage together with the animation.
 - **Default Control Rig:** the rig every new asset gets. Leave it empty to start with the Basic FK rig.
 - **Helper Bone Patterns:** bones whose Basic FK rig controls are hidden (see [Helper controls](#helper-controls-basic-fk-rig)). `*` matches anything, and case does not matter. The defaults are `ik_*`, `*twist*`, `*weapon*`, `*attach*`, `*socket*`, `*_end`, `VB *`, `interaction` and `center_of_mass`. A changed list applies to an asset the next time it is opened.
 - **Hide Unskinned Bones** (on by default): also hide the Basic FK rig controls of bones the Preview Mesh does not skin.
+- **Pose Library Folder:** where the Pose Library keeps its poses (`/Game/AnimBench/Poses` by default). Its sub-folders are the library's categories.
 
 The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
 
@@ -296,6 +320,10 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `bake_clips_to_rig_keys(sequence)` | Same as Base Animation > Bake Clips to Rig Keys. The tab must be open. Undoable. |
 | `edit_in_anim_bench(animation)` | Same as Edit in AnimBench in the Content Browser: returns the new AnimBench Sequence (opened, not saved). |
 | `copy_pose(sequence, only_selected=False)`, `paste_pose(sequence, mirrored=False)`, `mirror_pose(sequence)` | Same as the Pose menu, at the playhead. The tab must be open. Pastes are undoable. |
+| `save_pose_to_library(sequence, name, category, only_selected=False, replace=False)` | Same as the Pose Library's Save Pose: returns the new pose asset (created, not saved to disk). `category` may be empty. The tab must be open. |
+| `apply_library_pose(sequence, pose, mirrored=False)`, `select_library_pose_controls(sequence, pose)` | Same as the Pose Library's Paste (or Paste Mirrored) and Select Controls. The tab must be open. Pastes are undoable. |
+| `copy_library_pose(sequence, pose)` | Puts a library pose on the pose clipboard, so `paste_pose` or `blend_pose(..., BLEND_TO_COPIED_POSE, amount)` uses it. |
+| `list_library_poses(category)`, `get_pose_library_folder()` | Object paths of the library's poses (both kinds; empty category for all), and the library folder. |
 | `blend_pose(sequence, tool, amount)` | Same as the tween slider at the playhead: `tool` is an `unreal.AnimBenchTweenTool` (`TWEEN`, `BLEND_NEIGHBOR`, `PUSH_PULL`, `BLEND_EASE`, `MOVE_RELATIVE`, `SMOOTH_ROUGH`, `BLEND_TO_COPIED_POSE`), `amount` -1 to 1 is -100 % to +100 % (up to ±2 overshoots). Selected controls, or all when none is selected. Returns `False` when there is nothing to blend. The tab must be open. Undoable. |
 | `set_current_frame(sequence, frame)`, `get_current_frame(sequence)` | Move the playhead (timeline frames) or read where it is. The tab must be open. |
 | `fit_playback_range_to_clips(sequence)`, `fit_playback_range_to_keys(sequence)` | Same as Fit to Clips and Fit to Keys. Undoable. The playback range itself can be set with `unreal.MovieSceneSequenceExtensions.set_playback_start` and `set_playback_end`. |
@@ -376,7 +404,7 @@ A rig made for one skeleton cannot drive another, so the Control Rig track was r
 - Exporting is not an undo step.
 - Notifies do not play while you scrub or play the timeline in AnimBench (no sounds or effects); they show as items on the Notifies track and fire in the exported animation.
 - Onion skin ghosts are hidden while the timeline plays, and trajectories are drawn for up to 12 selected controls. The first time ghosts appear in an editor session, Unreal compiles their see-through material, so they can show plain for a moment.
-- The tween shortcuts (Home, End, U) work while the viewport has focus, not while the timeline has it.
+- The tween shortcuts (Home, End, U) work while the viewport has focus, not while the timeline has it. With the timeline focused, **U** is Sequencer's own shortcut for its **Keyed** filter, which hides every track without keys (the filter button turns red); press U again in the timeline, or untick Keyed in the filter menu, to show them again.
 - A Transform track that moves the character away from the origin makes the Control Rig controls draw where the character would be at the origin: outside the level editor, Epic's Control Rig editing assumes an unmoved mesh. To move the character, key the rig's root control instead.
 - Running several AnimBench Python calls in one go (one script, one editor tick) can put them in a single undo step: Sequencer finishes its own updates on the next tick.
 

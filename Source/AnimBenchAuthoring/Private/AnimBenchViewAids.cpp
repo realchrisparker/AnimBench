@@ -207,6 +207,8 @@ UPoseableMeshComponent* FAnimBenchViewAids::GetOrCreateGhost(int32 Index)
 		Ghost = NewObject<UPoseableMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
 		Ghost->SetCastShadow(false);
 		Ghost->bSelectable = false;
+		Ghost->SetHiddenInGame(true); // left out of game view, so pose thumbnails show only the character
+
 		Toolkit.PreviewScene->AddComponent(Ghost, FTransform::Identity);
 		Ghosts[Index] = Ghost;
 	}

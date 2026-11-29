@@ -215,7 +215,7 @@ void FAnimBenchViewportClient::SelectControlsInMarquee()
 void FAnimBenchViewportClient::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI)
 {
 	FEditorViewportClient::Draw(View, PDI);
-	if (ExtraDraw)
+	if (ExtraDraw && !IsInGameView())
 	{
 		ExtraDraw(View, PDI);
 	}

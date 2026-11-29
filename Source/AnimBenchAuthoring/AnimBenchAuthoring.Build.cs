@@ -33,6 +33,7 @@ public class AnimBenchAuthoring : ModuleRules
 			"MovieSceneTracks",
 			"MovieSceneTools",
 			"ContentBrowser",
+			"ContentBrowserData",
 			"ToolMenus",
 			"AssetTools",
 			"AssetRegistry",

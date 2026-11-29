@@ -8,6 +8,11 @@
 #include "AnimBenchRigList.h"
 #include "AnimBenchSequence.h"
 #include "AnimBenchToolkit.h"
+#include "AnimBenchFKPose.h"
+#include "AnimBenchSettings.h"
+
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Tools/ControlRigPose.h"
 
 #include "Animation/Skeleton.h"
 #include "ControlRig.h"
@@ -231,6 +236,96 @@ bool UAnimBenchEditorLibrary::MirrorPose(UAnimBenchSequence* Sequence)
 		return false;
 	}
 	return Toolkit->MirrorPose();
+}
+
+UObject* UAnimBenchEditorLibrary::SavePoseToLibrary(UAnimBenchSequence* Sequence, const FString& Name, const FString& Category, bool bOnlySelected, bool bReplace)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SavePoseToLibrary: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return nullptr;
+	}
+	FText Error;
+	UObject* Pose = Toolkit->SavePoseToLibrary(Name, Category, bOnlySelected, bReplace, Error);
+	if (!Pose)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SavePoseToLibrary: %s"), *Error.ToString());
+	}
+	return Pose;
+}
+
+bool UAnimBenchEditorLibrary::ApplyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, bool bMirrored)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("ApplyLibraryPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	FText Message;
+	const bool bPasted = Toolkit->ApplyLibraryPose(Pose, bMirrored, Message);
+	if (!Message.IsEmpty())
+	{
+		UE_LOG(LogAnimBench, Log, TEXT("ApplyLibraryPose: %s"), *Message.ToString());
+	}
+	return bPasted;
+}
+
+bool UAnimBenchEditorLibrary::CopyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CopyLibraryPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	FText Error;
+	if (!Toolkit->CopyLibraryPose(Pose, Error))
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CopyLibraryPose: %s"), *Error.ToString());
+		return false;
+	}
+	return true;
+}
+
+bool UAnimBenchEditorLibrary::SelectLibraryPoseControls(UAnimBenchSequence* Sequence, UObject* Pose)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SelectLibraryPoseControls: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	return Toolkit->SelectLibraryPoseControls(Pose);
+}
+
+TArray<FString> UAnimBenchEditorLibrary::ListLibraryPoses(const FString& Category)
+{
+	FString Folder = GetPoseLibraryFolder();
+	if (!Category.IsEmpty())
+	{
+		Folder += TEXT("/") + Category;
+	}
+	FARFilter Filter;
+	Filter.PackagePaths.Add(FName(*Folder));
+	Filter.bRecursivePaths = true;
+	Filter.ClassPaths.Add(UAnimBenchFKPose::StaticClass()->GetClassPathName());
+	Filter.ClassPaths.Add(UControlRigPoseAsset::StaticClass()->GetClassPathName());
+	TArray<FAssetData> Assets;
+	FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssets(Filter, Assets);
+	TArray<FString> Paths;
+	for (const FAssetData& Asset : Assets)
+	{
+		Paths.Add(Asset.GetObjectPathString());
+	}
+	Paths.Sort();
+	return Paths;
+}
+
+FString UAnimBenchEditorLibrary::GetPoseLibraryFolder()
+{
+	return GetDefault<UAnimBenchSettings>()->GetPoseLibraryFolder();
 }
 
 bool UAnimBenchEditorLibrary::BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount)

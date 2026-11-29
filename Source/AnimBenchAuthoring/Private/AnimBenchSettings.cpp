@@ -20,6 +20,28 @@ UAnimBenchSettings::UAnimBenchSettings()
 		TEXT("interaction"),
 		TEXT("center_of_mass"),
 	};
+
+	PoseLibraryFolder.Path = TEXT("/Game/AnimBench/Poses");
+}
+
+FString UAnimBenchSettings::GetPoseLibraryFolder() const
+{
+	// The folder picker stores content folders as long package paths; a path typed by hand may lack the /Game root.
+	FString Folder = PoseLibraryFolder.Path;
+	Folder.TrimStartAndEndInline();
+	while (Folder.EndsWith(TEXT("/")))
+	{
+		Folder.LeftChopInline(1);
+	}
+	if (Folder.IsEmpty())
+	{
+		return TEXT("/Game/AnimBench/Poses");
+	}
+	if (!Folder.StartsWith(TEXT("/")))
+	{
+		Folder = TEXT("/Game/") + Folder;
+	}
+	return Folder;
 }
 
 bool UAnimBenchSettings::IsHelperBone(const FName& BoneName) const

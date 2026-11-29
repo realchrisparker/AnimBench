@@ -11,6 +11,12 @@
 #include "AnimBenchSettings.h"
 #include "AnimBenchTimingTracks.h"
 #include "AnimBenchTween.h"
+#include "AnimBenchFKPose.h"
+#include "AnimBenchEditorLibrary.h"
+#include "SAnimBenchPoseLibrary.h"
+#include "ObjectTools.h"
+#include "ImageUtils.h"
+#include "Misc/ObjectThumbnail.h"
 #include "AnimationBlueprintLibrary.h"
 #include "Channels/MovieSceneFloatChannel.h"
 #include "MovieSceneTimeHelpers.h"
@@ -84,6 +90,7 @@ const FName FAnimBenchToolkit::ViewportTabId(TEXT("AnimBench_Viewport"));
 const FName FAnimBenchToolkit::DetailsTabId(TEXT("AnimBench_Details"));
 const FName FAnimBenchToolkit::TimelineTabId(TEXT("AnimBench_Timeline"));
 const FName FAnimBenchToolkit::SequencerCurvesTabId(TEXT("SequencerGraphEditor"));
+const FName FAnimBenchToolkit::PoseLibraryTabId(TEXT("AnimBench_PoseLibrary"));
 
 namespace AnimBenchToolkitPrivate
 {
@@ -305,37 +312,49 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 
 	CreateDetailsView();
 
-	// Viewport and details on top (viewport takes the remaining space), the timeline across the whole bottom.
-	const TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("AnimBench_Layout_v1")
+	// Left: the viewport over the timeline. Right: Details over the Pose Library.
+	const TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("AnimBench_Layout_v2")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
-			->SetOrientation(Orient_Vertical)
+			->SetOrientation(Orient_Horizontal)
 			->Split
 			(
 				FTabManager::NewSplitter()
-				->SetOrientation(Orient_Horizontal)
-				->SetSizeCoefficient(0.62f)
+				->SetOrientation(Orient_Vertical)
+				->SetSizeCoefficient(0.76f)
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(0.76f)
+					->SetSizeCoefficient(0.62f)
 					->SetHideTabWell(true)
 					->AddTab(ViewportTabId, ETabState::OpenedTab)
 				)
 				->Split
 				(
 					FTabManager::NewStack()
-					->SetSizeCoefficient(0.24f)
-					->AddTab(DetailsTabId, ETabState::OpenedTab)
+					->SetSizeCoefficient(0.38f)
+					->SetHideTabWell(true)
+					->AddTab(TimelineTabId, ETabState::OpenedTab)
 				)
 			)
 			->Split
 			(
-				FTabManager::NewStack()
-				->SetSizeCoefficient(0.38f)
-				->SetHideTabWell(true)
-				->AddTab(TimelineTabId, ETabState::OpenedTab)
+				FTabManager::NewSplitter()
+				->SetOrientation(Orient_Vertical)
+				->SetSizeCoefficient(0.24f)
+				->Split
+				(
+					FTabManager::NewStack()
+					->SetSizeCoefficient(0.55f)
+					->AddTab(DetailsTabId, ETabState::OpenedTab)
+				)
+				->Split
+				(
+					FTabManager::NewStack()
+					->SetSizeCoefficient(0.45f)
+					->AddTab(PoseLibraryTabId, ETabState::OpenedTab)
+				)
 			)
 		);
 
@@ -2136,6 +2155,11 @@ TArray<UMovieSceneSection*> FAnimBenchToolkit::GetAllAnimationClips() const
 UControlRig* FAnimBenchToolkit::GetRigAndSection(UMovieSceneControlRigParameterSection*& OutSection) const
 {
 	OutSection = nullptr;
+	// The tabs (the Pose Library) are made before the character has a binding.
+	if (!Sequence || !Sequence->GetMovieScene() || !Sequence->CharacterBindingId.IsValid())
+	{
+		return nullptr;
+	}
 	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
 	{
 		UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(Track);
@@ -2565,6 +2589,322 @@ bool FAnimBenchToolkit::MirrorPose()
 	return PasteFromPose(*WholePose, /*bMirrored*/ true, LOCTEXT("MirrorPose", "Mirror Pose"));
 }
 
+//------------------------------------------------------------------------------------------------
+// Pose Library
+//------------------------------------------------------------------------------------------------
+
+bool FAnimBenchToolkit::UsesFKRig() const
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	const UControlRig* ControlRig = GetRigAndSection(Section);
+	return ControlRig && ControlRig->IsA<UFKControlRig>();
+}
+
+bool FAnimBenchToolkit::HasSelectedControls() const
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	const UControlRig* ControlRig = GetRigAndSection(Section);
+	return ControlRig && !ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control).IsEmpty();
+}
+
+UClass* FAnimBenchToolkit::GetLibraryPoseClass() const
+{
+	return UsesFKRig() ? UAnimBenchFKPose::StaticClass() : UControlRigPoseAsset::StaticClass();
+}
+
+FString FAnimBenchToolkit::GetLibraryPosePackage(const FString& Name, const FString& Category, FText& OutError)
+{
+	const FString AssetName = ObjectTools::SanitizeObjectName(Name.TrimStartAndEnd());
+	if (AssetName.IsEmpty())
+	{
+		OutError = LOCTEXT("PoseNoName", "Give the pose a name.");
+		return FString();
+	}
+
+	// The category is a sub-folder (or a path of them, such as Combat/Hits) of the library folder.
+	FString Folder = GetDefault<UAnimBenchSettings>()->GetPoseLibraryFolder();
+	TArray<FString> Parts;
+	Category.Replace(TEXT("\\"), TEXT("/")).ParseIntoArray(Parts, TEXT("/"), /*InCullEmpty*/ true);
+	for (const FString& Part : Parts)
+	{
+		const FString Clean = ObjectTools::SanitizeObjectName(Part.TrimStartAndEnd());
+		if (!Clean.IsEmpty())
+		{
+			Folder += TEXT("/") + Clean;
+		}
+	}
+
+	const FString PackageName = Folder + TEXT("/") + AssetName;
+	FText Reason;
+	if (!FPackageName::IsValidLongPackageName(PackageName, /*bIncludeReadOnlyRoots*/ false, &Reason))
+	{
+		OutError = FText::Format(LOCTEXT("PoseBadPath", "{0} cannot be used as a pose asset: {1}"), FText::FromString(PackageName), Reason);
+		return FString();
+	}
+	return PackageName;
+}
+
+UObject* FAnimBenchToolkit::SavePoseToLibrary(const FString& Name, const FString& Category, bool bOnlySelected, bool bReplace, FText& OutError)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		OutError = LOCTEXT("PoseNoRig", "The character has no Control Rig to take a pose from.");
+		return nullptr;
+	}
+	FString PackageName = GetLibraryPosePackage(Name, Category, OutError);
+	if (PackageName.IsEmpty())
+	{
+		return nullptr;
+	}
+	if (bOnlySelected && ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control).IsEmpty())
+	{
+		OutError = LOCTEXT("PoseNoSelection", "No controls are selected. Select the controls to save, or save every control.");
+		return nullptr;
+	}
+
+	// The pose at the playhead, before anything changes.
+	EvaluateCharacterNow();
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	TMap<FName, FTransform> BonePoses;
+	if (bFKRig)
+	{
+		BonePoses = CaptureFKPose(bOnlySelected);
+		if (BonePoses.IsEmpty())
+		{
+			OutError = LOCTEXT("PoseNothing", "There is no pose to save: no control can be keyed.");
+			return nullptr;
+		}
+	}
+
+	UClass* PoseClass = GetLibraryPoseClass();
+	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+	TArray<FAssetData> Existing;
+	AssetRegistry.GetAssetsByPackageName(*PackageName, Existing);
+	UObject* Pose = nullptr;
+	if (!Existing.IsEmpty())
+	{
+		if (bReplace)
+		{
+			Pose = Existing[0].GetAsset();
+			if (!Pose || !Pose->IsA(PoseClass))
+			{
+				OutError = FText::Format(LOCTEXT("PoseWrongKind", "{0} is not a pose for this character's rig, so it cannot be replaced. Choose another name."), FText::FromString(PackageName));
+				return nullptr;
+			}
+			Pose->Modify();
+		}
+		else
+		{
+			FString UniqueAssetName;
+			FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools")).Get().CreateUniqueAssetName(PackageName, FString(), PackageName, UniqueAssetName);
+		}
+	}
+	if (!Pose)
+	{
+		UPackage* Package = CreatePackage(*PackageName);
+		Pose = NewObject<UObject>(Package, PoseClass, *FPackageName::GetLongPackageAssetName(PackageName), RF_Public | RF_Standalone | RF_Transactional);
+		FAssetRegistryModule::AssetCreated(Pose);
+	}
+
+	if (UAnimBenchFKPose* FKPose = Cast<UAnimBenchFKPose>(Pose))
+	{
+		FKPose->BonePoses = MoveTemp(BonePoses);
+		const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+		FKPose->SourceMesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	}
+	else if (UControlRigPoseAsset* RigPose = Cast<UControlRigPoseAsset>(Pose))
+	{
+		RigPose->SavePose(ControlRig, /*bUseAll*/ !bOnlySelected);
+	}
+	Pose->MarkPackageDirty();
+	CapturePoseThumbnail(Pose);
+	return Pose;
+}
+
+void FAnimBenchToolkit::CapturePoseThumbnail(UObject* Asset)
+{
+	const TSharedPtr<FAnimBenchViewportClient> Client = ViewportWidget.IsValid() ? ViewportWidget->GetAnimBenchViewportClient() : nullptr;
+	FViewport* Viewport = Client.IsValid() ? Client->Viewport : nullptr;
+	if (!Asset || !Viewport)
+	{
+		return;
+	}
+	// Game view leaves out the controls, the gizmo, the grid and the onion skin, so the picture shows the character only.
+	const bool bWasGameView = Client->IsInGameView();
+	Client->SetGameView(true);
+	Viewport->Draw();
+	TArray<FColor> Pixels;
+	const bool bRead = Viewport->ReadPixels(Pixels);
+	Client->SetGameView(bWasGameView);
+	Viewport->Draw();
+
+	const FIntPoint Size = Viewport->GetSizeXY();
+	if (!bRead || Pixels.Num() != Size.X * Size.Y)
+	{
+		return;
+	}
+
+	// The middle of the viewport, made square and scaled down, as Epic's Capture Thumbnail does. Unlike Epic's, the thumbnail is not
+	// marked dirty: the Content Browser ignores a dirty cached thumbnail, so a new, unsaved pose would show its class icon until saved.
+	const int32 CropSize = FMath::Min(Size.X, Size.Y);
+	const int32 ScaledSize = FMath::Min(ThumbnailTools::DefaultThumbnailSize, CropSize);
+	TArray<FColor> Cropped;
+	Cropped.SetNumUninitialized(CropSize * CropSize);
+	const int32 Top = (Size.Y - CropSize) / 2;
+	const int32 Left = (Size.X - CropSize) / 2;
+	for (int32 Row = 0; Row < CropSize; ++Row)
+	{
+		FMemory::Memcpy(&Cropped[Row * CropSize], &Pixels[(Top + Row) * Size.X + Left], CropSize * sizeof(FColor));
+	}
+	TArray<FColor> Scaled;
+	if (ScaledSize < CropSize)
+	{
+		FImageUtils::ImageResize(CropSize, CropSize, Cropped, ScaledSize, ScaledSize, Scaled, /*bLinearSpace*/ true);
+	}
+	else
+	{
+		Scaled = MoveTemp(Cropped);
+	}
+
+	FObjectThumbnail Thumbnail;
+	Thumbnail.SetImageSize(ScaledSize, ScaledSize);
+	TArray<uint8>& Bytes = Thumbnail.AccessImageData();
+	Bytes.SetNumUninitialized(ScaledSize * ScaledSize * sizeof(FColor));
+	FMemory::Memcpy(Bytes.GetData(), Scaled.GetData(), Bytes.Num());
+
+	UPackage* Package = Asset->GetPackage();
+	if (FObjectThumbnail* Cached = ThumbnailTools::CacheThumbnail(Asset->GetFullName(), &Thumbnail, Package))
+	{
+		// A custom thumbnail, saved with the asset.
+		Cached->SetCreatedAfterCustomThumbsEnabled();
+	}
+	Package->MarkPackageDirty();
+}
+
+bool FAnimBenchToolkit::ApplyLibraryPose(UObject* Pose, bool bMirrored, FText& OutMessage)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Pose)
+	{
+		OutMessage = LOCTEXT("ApplyNoRig", "The character has no Control Rig to pose.");
+		return false;
+	}
+	const FText Text = bMirrored ? LOCTEXT("PasteLibraryPoseMirrored", "Paste Library Pose Mirrored") : LOCTEXT("PasteLibraryPose", "Paste Library Pose");
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+
+	int32 Missing = 0;
+	bool bPasted = false;
+	if (const UAnimBenchFKPose* FKPose = Cast<UAnimBenchFKPose>(Pose))
+	{
+		if (!bFKRig)
+		{
+			OutMessage = LOCTEXT("FKPoseOnRig", "This pose was saved from the Basic FK rig (bone poses). This character uses another Control Rig, which takes Control Rig Pose assets.");
+			return false;
+		}
+		for (const TPair<FName, FTransform>& Pair : FKPose->BonePoses)
+		{
+			Missing += Hierarchy->GetIndex(FRigElementKey(Pair.Key, ERigElementType::Bone)) == INDEX_NONE ? 1 : 0;
+		}
+		bPasted = PasteFKPose(FKPose->BonePoses, bMirrored, Text);
+	}
+	else if (UControlRigPoseAsset* RigPose = Cast<UControlRigPoseAsset>(Pose))
+	{
+		if (bFKRig)
+		{
+			OutMessage = LOCTEXT("RigPoseOnFK", "This pose was saved from a Control Rig such as CR_Mannequin_Body. This character uses the Basic FK rig, which takes AnimBench FK Pose assets.");
+			return false;
+		}
+		for (const FName& Control : RigPose->GetControlNames())
+		{
+			Missing += Hierarchy->Find<FRigControlElement>(FRigElementKey(Control, ERigElementType::Control)) ? 0 : 1;
+		}
+		bPasted = PasteFromPose(*RigPose, bMirrored, Text);
+	}
+	else
+	{
+		OutMessage = FText::Format(LOCTEXT("NotAPose", "{0} is not a pose."), FText::FromString(Pose->GetName()));
+		return false;
+	}
+
+	if (bPasted && Missing > 0)
+	{
+		OutMessage = FText::Format(LOCTEXT("PoseMissing", "{0} of the pose's controls are not on this character and were skipped."), Missing);
+	}
+	return bPasted;
+}
+
+bool FAnimBenchToolkit::CopyLibraryPose(UObject* Pose, FText& OutError)
+{
+	const bool bFKRig = UsesFKRig();
+	if (const UAnimBenchFKPose* FKPose = Cast<UAnimBenchFKPose>(Pose); FKPose && bFKRig)
+	{
+		FKPoseClipboard = FKPose->BonePoses;
+	}
+	else if (const UControlRigPoseAsset* RigPose = Cast<UControlRigPoseAsset>(Pose); RigPose && !bFKRig)
+	{
+		if (!PoseClipboard)
+		{
+			PoseClipboard = NewObject<UControlRigPoseAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+		}
+		PoseClipboard->Pose = RigPose->Pose;
+	}
+	else
+	{
+		OutError = LOCTEXT("CopyWrongKind", "This pose was saved from another kind of rig and cannot be used with this character.");
+		return false;
+	}
+	if (Tween)
+	{
+		Tween->SelectTool(EAnimBenchTweenTool::BlendToCopiedPose);
+	}
+	return true;
+}
+
+bool FAnimBenchToolkit::SelectLibraryPoseControls(UObject* Pose)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	URigHierarchy* Hierarchy = ControlRig ? ControlRig->GetHierarchy() : nullptr;
+	URigHierarchyController* Controller = Hierarchy ? Hierarchy->GetController(/*bCreateIfNeeded*/ true) : nullptr;
+	if (!Controller)
+	{
+		return false;
+	}
+	TArray<FRigElementKey> Keys;
+	if (const UAnimBenchFKPose* FKPose = Cast<UAnimBenchFKPose>(Pose))
+	{
+		for (const TPair<FName, FTransform>& Pair : FKPose->BonePoses)
+		{
+			const FRigElementKey Key(UFKControlRig::GetControlName(Pair.Key, ERigElementType::Bone), ERigElementType::Control);
+			if (Hierarchy->Find<FRigControlElement>(Key))
+			{
+				Keys.Add(Key);
+			}
+		}
+	}
+	else if (const UControlRigPoseAsset* RigPose = Cast<UControlRigPoseAsset>(Pose))
+	{
+		for (const FName& Control : RigPose->GetControlNames())
+		{
+			const FRigElementKey Key(Control, ERigElementType::Control);
+			if (Hierarchy->Find<FRigControlElement>(Key))
+			{
+				Keys.Add(Key);
+			}
+		}
+	}
+	if (Keys.IsEmpty())
+	{
+		return false;
+	}
+	Controller->SetSelection(Keys, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+	return true;
+}
+
 TMap<FName, FTransform> FAnimBenchToolkit::CaptureFKPose(bool bOnlySelected)
 {
 	TMap<FName, FTransform> Pose;
@@ -2894,6 +3234,11 @@ void FAnimBenchToolkit::RegisterTabSpawners(const TSharedRef<FTabManager>& InTab
 		.SetGroup(Category)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Sequencer"));
 
+	InTabManager->RegisterTabSpawner(PoseLibraryTabId, FOnSpawnTab::CreateSP(this, &FAnimBenchToolkit::SpawnTab_PoseLibrary))
+		.SetDisplayName(LOCTEXT("PoseLibraryTab", "Pose Library"))
+		.SetGroup(Category)
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste"));
+
 	// Sequencer's Curve Editor button opens its curves in a tab of this name, which the host has to provide (empty: Sequencer fills
 	// it). Without it the button does nothing. Epic's Actor Sequence editor registers it the same way.
 	InTabManager->RegisterTabSpawner(SequencerCurvesTabId, FOnSpawnTab::CreateLambda([](const FSpawnTabArgs&)
@@ -2913,6 +3258,16 @@ void FAnimBenchToolkit::UnregisterTabSpawners(const TSharedRef<FTabManager>& InT
 	InTabManager->UnregisterTabSpawner(DetailsTabId);
 	InTabManager->UnregisterTabSpawner(TimelineTabId);
 	InTabManager->UnregisterTabSpawner(SequencerCurvesTabId);
+	InTabManager->UnregisterTabSpawner(PoseLibraryTabId);
+}
+
+TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_PoseLibrary(const FSpawnTabArgs& Args)
+{
+	return SNew(SDockTab)
+		.Label(LOCTEXT("PoseLibraryTabLabel", "Pose Library"))
+		[
+			SNew(SAnimBenchPoseLibrary, StaticCastSharedRef<FAnimBenchToolkit>(AsShared()))
+		];
 }
 
 TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_Viewport(const FSpawnTabArgs& Args)

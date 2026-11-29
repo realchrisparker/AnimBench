@@ -404,6 +404,14 @@ void FAnimBenchTween::AddToToolbar(FToolBarBuilder& ToolbarBuilder) const
 	ToolbarBuilder.SetLabelVisibility(EVisibility::Visible);
 }
 
+void FAnimBenchTween::SelectTool(EAnimBenchTweenTool Tool) const
+{
+	if (FTweenModel* Model = Models->GetModel(static_cast<int32>(Tool)))
+	{
+		Controllers->ToolbarController.SetSelectedTweenModel(*Model);
+	}
+}
+
 bool FAnimBenchTween::BlendOnce(EAnimBenchTweenTool Tool, float Amount) const
 {
 	FAnimBenchTweenModel* Model = static_cast<FAnimBenchTweenModel*>(Models->GetModel(static_cast<int32>(Tool)));
