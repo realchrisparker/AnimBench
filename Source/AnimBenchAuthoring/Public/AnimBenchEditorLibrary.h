@@ -31,6 +31,20 @@ enum class EAnimBenchTweenTool : uint8
 	BlendToCopiedPose
 };
 
+/** What the AnimBench viewport camera follows (Camera menu > Follow). */
+UENUM(BlueprintType)
+enum class EAnimBenchCameraFollow : uint8
+{
+	/** The camera stays where you put it. */
+	Off,
+	/** The middle of the character's bounds. */
+	Character,
+	/** The root bone (at the height of the character's middle). */
+	Root,
+	/** A bone you pick. */
+	Bone
+};
+
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
 UCLASS()
 class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunctionLibrary
@@ -192,6 +206,51 @@ public:
 	/** How many onion skin ghosts the sequence's open tab shows, and how many trajectory points it draws. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
 	static void GetViewAidCounts(UAnimBenchSequence* Sequence, int32& OutGhosts, int32& OutTrajectoryPoints);
+
+	/**
+	 * What the AnimBench viewport camera follows (kept per user), the same as Camera menu > Follow: the camera moves with it, so a
+	 * character that travels stays in view. Bone is the bone to follow with EAnimBenchCameraFollow::Bone.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static void SetCameraFollow(EAnimBenchCameraFollow Mode, FName Bone = NAME_None);
+
+	/** Shows or hides the see-through copy of the character in its reference pose (kept per user), the same as Show > Reference Pose. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static void SetShowReferencePose(bool bShow);
+
+	/** True when the sequence's open tab shows the reference pose copy. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static bool IsReferencePoseShown(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Moves the viewport floor to Height (cm), the same as Preview Scene > Floor Height. Saved with the asset; it only changes the
+	 * view. Works with the tab closed too (used when it opens).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static bool SetPreviewFloorHeight(UAnimBenchSequence* Sequence, float Height);
+
+	/** The height (cm) of the floor in the sequence's open tab, or the saved Floor Height when the tab is closed. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static float GetPreviewFloorHeight(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Saves the viewport's camera with the asset, the same as Camera > Save Camera as Default: the tab opens with this view. The tab
+	 * must be open and its viewport in Perspective.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static bool SavePreviewCamera(UAnimBenchSequence* Sequence);
+
+	/** Forgets the saved camera (Camera > Clear Default Camera): the tab frames the character when it opens. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static bool ClearPreviewCamera(UAnimBenchSequence* Sequence);
+
+	/** Where the camera of the sequence's open tab is and where it looks. False when the tab is closed. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static bool GetViewportCamera(UAnimBenchSequence* Sequence, FVector& OutLocation, FRotator& OutRotation);
+
+	/** Moves the camera of the sequence's open tab. False when the tab is closed. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|View")
+	static bool SetViewportCamera(UAnimBenchSequence* Sequence, FVector Location, FRotator Rotation);
 
 	/** The Control Rig the sequence uses (a class or a Control Rig asset), or None for the basic FK rig. Loads it if needed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")

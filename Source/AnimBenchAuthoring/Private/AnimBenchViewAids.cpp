@@ -33,6 +33,8 @@ namespace AnimBenchViewAidsPrivate
 
 	const FLinearColor BeforeColor(0.15f, 0.45f, 1.0f);
 	const FLinearColor AfterColor(0.2f, 0.9f, 0.35f);
+	const FLinearColor ReferencePoseColor(0.85f, 0.85f, 0.85f);
+	constexpr float ReferencePoseOpacity = 0.22f;
 
 	const FLinearColor TrailColors[] =
 	{
@@ -56,7 +58,9 @@ FAnimBenchViewAids::~FAnimBenchViewAids()
 	{
 		Toolkit.Sequencer->OnMovieSceneDataChanged().Remove(DataChangedHandle);
 	}
-	for (const TWeakObjectPtr<UPoseableMeshComponent>& Ghost : Ghosts)
+	TArray<TWeakObjectPtr<UPoseableMeshComponent>> AllGhosts = Ghosts;
+	AllGhosts.Add(ReferencePoseGhost);
+	for (const TWeakObjectPtr<UPoseableMeshComponent>& Ghost : AllGhosts)
 	{
 		if (UPoseableMeshComponent* Component = Ghost.Get())
 		{
@@ -112,6 +116,8 @@ void FAnimBenchViewAids::Tick(float DeltaTime)
 	{
 		return;
 	}
+
+	UpdateReferencePoseGhost();
 
 	if (Settings->bShowOnionSkin != bLastShowOnionSkin || Settings->bShowTrajectories != bLastShowTrajectories)
 	{
@@ -202,17 +208,87 @@ UPoseableMeshComponent* FAnimBenchViewAids::GetOrCreateGhost(int32 Index)
 		Ghosts.Add(nullptr);
 	}
 	UPoseableMeshComponent* Ghost = Ghosts[Index].Get();
-	if (!Ghost && Toolkit.PreviewScene.IsValid())
+	if (!Ghost)
 	{
-		Ghost = NewObject<UPoseableMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
-		Ghost->SetCastShadow(false);
-		Ghost->bSelectable = false;
-		Ghost->SetHiddenInGame(true); // left out of game view, so pose thumbnails show only the character
-
-		Toolkit.PreviewScene->AddComponent(Ghost, FTransform::Identity);
+		Ghost = CreateGhostComponent();
 		Ghosts[Index] = Ghost;
 	}
 	return Ghost;
+}
+
+UPoseableMeshComponent* FAnimBenchViewAids::CreateGhostComponent()
+{
+	if (!Toolkit.PreviewScene.IsValid())
+	{
+		return nullptr;
+	}
+	UPoseableMeshComponent* Ghost = NewObject<UPoseableMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+	Ghost->SetCastShadow(false);
+	Ghost->bSelectable = false;
+	Ghost->SetHiddenInGame(true); // left out of game view, so pose thumbnails show only the character
+	Toolkit.PreviewScene->AddComponent(Ghost, FTransform::Identity);
+	return Ghost;
+}
+
+void FAnimBenchViewAids::UpdateReferencePoseGhost()
+{
+	using namespace AnimBenchViewAidsPrivate;
+
+	const USkeletalMeshComponent* Mesh = Toolkit.GetPreviewMeshComponent();
+	USkeletalMesh* Asset = Mesh ? Mesh->GetSkeletalMeshAsset() : nullptr;
+	UPoseableMeshComponent* Ghost = ReferencePoseGhost.Get();
+	if (!GetDefault<UAnimBenchViewSettings>()->bShowReferencePose || !Asset)
+	{
+		if (Ghost && Ghost->GetVisibleFlag())
+		{
+			Ghost->SetVisibility(false);
+		}
+		return;
+	}
+
+	if (!Ghost)
+	{
+		Ghost = CreateGhostComponent();
+		ReferencePoseGhost = Ghost;
+		if (!Ghost)
+		{
+			return;
+		}
+	}
+
+	// Set up once per mesh: the reference pose never changes, only where the character is.
+	if (Ghost->GetSkinnedAsset() != Asset)
+	{
+		Ghost->SetSkinnedAssetAndUpdate(Asset);
+		UMaterialInterface* GhostMaterial = GetGhostMaterial();
+		for (int32 Slot = 0; Slot < Ghost->GetNumMaterials(); ++Slot)
+		{
+			UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(GhostMaterial, Ghost);
+			Instance->SetVectorParameterValue(TEXT("Color"), ReferencePoseColor);
+			Instance->SetScalarParameterValue(TEXT("Opacity"), ReferencePoseOpacity);
+			Ghost->SetMaterial(Slot, Instance);
+		}
+		const TArray<FTransform>& RefPose = Asset->GetRefSkeleton().GetRefBonePose();
+		if (Ghost->BoneSpaceTransforms.Num() == RefPose.Num())
+		{
+			Ghost->BoneSpaceTransforms = RefPose;
+		}
+		Ghost->MarkRefreshTransformDirty();
+		Ghost->RefreshBoneTransforms();
+	}
+	if (!Ghost->GetComponentTransform().Equals(Mesh->GetComponentTransform()))
+	{
+		Ghost->SetWorldTransform(Mesh->GetComponentTransform());
+	}
+	if (!Ghost->GetVisibleFlag())
+	{
+		Ghost->SetVisibility(true);
+	}
+}
+
+bool FAnimBenchViewAids::IsReferencePoseShown() const
+{
+	return ReferencePoseGhost.IsValid() && ReferencePoseGhost->GetVisibleFlag();
 }
 
 void FAnimBenchViewAids::Rebuild()
@@ -403,7 +479,7 @@ int32 FAnimBenchViewAids::GetNumVisibleGhosts() const
 	int32 Count = 0;
 	for (const TWeakObjectPtr<UPoseableMeshComponent>& Ghost : Ghosts)
 	{
-		Count += Ghost.IsValid() && Ghost->IsVisible() ? 1 : 0;
+		Count += Ghost.IsValid() && Ghost->GetVisibleFlag() ? 1 : 0;
 	}
 	return Count;
 }

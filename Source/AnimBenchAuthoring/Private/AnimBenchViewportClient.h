@@ -3,10 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AnimBenchEditorLibrary.h"
 #include "EditorViewportClient.h"
 
 class FAnimBenchPreviewScene;
 class SEditorViewport;
+class USkeletalMeshComponent;
 
 /**
  * Viewport client for the AnimBench tab. It runs on the toolkit's own editor mode manager, which is where the Control Rig
@@ -26,7 +28,9 @@ public:
 	virtual void TrackingStarted(const FInputEventState& InInputState, bool bIsDraggingWidget, bool bNudge) override;
 	virtual void TrackingStopped() override;
 	virtual void UpdateMouseDelta() override;
+	virtual bool InputKey(const FInputKeyEventArgs& EventArgs) override;
 	virtual bool InputAxis(const FInputKeyEventArgs& Args) override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual void ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY) override;
 	virtual void DrawCanvas(FViewport& InViewport, FSceneView& View, FCanvas& Canvas) override;
 
@@ -41,7 +45,24 @@ public:
 	/** Extra lines and points drawn in the viewport (the trajectories). */
 	TFunction<void(const FSceneView*, FPrimitiveDrawInterface*)> ExtraDraw;
 
+	/** The character's mesh, for Camera > Follow. */
+	TFunction<USkeletalMeshComponent*()> GetPreviewMesh;
+
 private:
+	/**
+	 * Camera > Follow (UAnimBenchViewSettings): moves the camera and the point it orbits around by as much as the followed point moved
+	 * since the last frame, so the view keeps its angle and distance while the character travels.
+	 */
+	void UpdateCameraFollow();
+
+	/** Where the followed point was last frame, and what was followed (a change starts again from the new point). */
+	TOptional<FVector> LastFollowTarget;
+	EAnimBenchCameraFollow LastFollowMode = EAnimBenchCameraFollow::Off;
+	FName LastFollowBone;
+	TWeakObjectPtr<USkeletalMeshComponent> LastFollowMesh;
+
+	FAnimBenchPreviewScene& AnimBenchPreviewScene;
+
 	enum class EMarqueeState : uint8
 	{
 		None,

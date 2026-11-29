@@ -101,6 +101,30 @@ struct ANIMBENCHAUTHORING_API FAnimBenchExportSettings
 	bool bEnableAutoBlendOut = true;
 };
 
+/** A viewport camera saved with an AnimBench Sequence (Camera menu > Save Camera as Default). Only changes the view. */
+USTRUCT()
+struct ANIMBENCHAUTHORING_API FAnimBenchPreviewCamera
+{
+	GENERATED_BODY()
+
+	/** False: the tab frames the character when it opens. */
+	UPROPERTY()
+	bool bSaved = false;
+
+	UPROPERTY()
+	FVector Location = FVector::ZeroVector;
+
+	UPROPERTY()
+	FRotator Rotation = FRotator::ZeroRotator;
+
+	/** The point the camera orbits around (Alt + drag). */
+	UPROPERTY()
+	FVector LookAt = FVector::ZeroVector;
+
+	UPROPERTY()
+	float FieldOfView = 90.0f;
+};
+
 /**
  * The AnimBench authoring asset.
  *
@@ -140,6 +164,17 @@ public:
 	/** What Export writes besides the motion: root motion, loop, additive, curves, and an optional Montage. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export", meta = (ShowOnlyInnerProperties))
 	FAnimBenchExportSettings ExportSettings;
+
+	/**
+	 * Height of the viewport floor in cm (the viewport's Preview Scene menu > Floor Height), for characters whose feet are not at the
+	 * origin. Only changes the view; kept on this asset so the skeletal mesh is not changed.
+	 */
+	UPROPERTY()
+	float PreviewFloorHeight = 0.0f;
+
+	/** The view the tab opens with (the viewport's Camera menu > Save Camera as Default). */
+	UPROPERTY()
+	FAnimBenchPreviewCamera PreviewCamera;
 
 	/** The montage slots of the Preview Mesh's skeleton, for the Montage Slot picker. */
 	UFUNCTION()

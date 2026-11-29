@@ -3,7 +3,10 @@
 #include "AnimBenchViewportClient.h"
 
 #include "AnimBenchPreviewScene.h"
+#include "AnimBenchViewAids.h"
 #include "AssetEditorModeManager.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "CanvasItem.h"
 #include "CanvasTypes.h"
 #include "ControlRig.h"
@@ -28,6 +31,7 @@ namespace AnimBenchViewportPrivate
 
 FAnimBenchViewportClient::FAnimBenchViewportClient(FEditorModeTools* InModeTools, FAnimBenchPreviewScene& InPreviewScene, const TSharedRef<SEditorViewport>& InViewport)
 	: FEditorViewportClient(InModeTools, &InPreviewScene, InViewport)
+	, AnimBenchPreviewScene(InPreviewScene)
 {
 	Widget->SetUsesEditorModeTools(ModeTools.Get());
 
@@ -47,6 +51,12 @@ void FAnimBenchViewportClient::TrackingStarted(const FInputEventState& InInputSt
 	{
 		// Dragging a gizmo axis: the Control Rig edit mode moves the control.
 		ModeTools->StartTracking(this, Viewport);
+		return;
+	}
+
+	// K + drag turns the sky and L + drag the light (the preview scene's controls, see InputAxis), so those drags are not a marquee.
+	if (Viewport->KeyState(EKeys::K) || Viewport->KeyState(EKeys::L))
+	{
 		return;
 	}
 
@@ -94,6 +104,16 @@ void FAnimBenchViewportClient::UpdateMouseDelta()
 	}
 }
 
+bool FAnimBenchViewportClient::InputKey(const FInputKeyEventArgs& EventArgs)
+{
+	// The preview scene's own shortcuts first (its profile commands), as in Epic's asset viewers.
+	if (AnimBenchPreviewScene.HandleInputKey(EventArgs))
+	{
+		return true;
+	}
+	return FEditorViewportClient::InputKey(EventArgs);
+}
+
 bool FAnimBenchViewportClient::InputAxis(const FInputKeyEventArgs& Args)
 {
 	// While the marquee is armed or drawn, mouse movement is ours. Handing it on would feed the drag tracker, which hides the cursor
@@ -102,7 +122,70 @@ bool FAnimBenchViewportClient::InputAxis(const FInputKeyEventArgs& Args)
 	{
 		return true;
 	}
+
+	// K + drag turns the sky, L + drag the light (saved into the preview scene profile), as in Epic's asset viewers.
+	if (AnimBenchPreviewScene.HandleViewportInput(Args.Viewport, Args.InputDevice, Args.Key, Args.AmountDepressed, Args.DeltaTime, Args.NumSamples, Args.IsGamepad()))
+	{
+		Invalidate();
+		return true;
+	}
 	return FEditorViewportClient::InputAxis(Args);
+}
+
+void FAnimBenchViewportClient::Tick(float DeltaSeconds)
+{
+	FEditorViewportClient::Tick(DeltaSeconds);
+	UpdateCameraFollow();
+}
+
+void FAnimBenchViewportClient::UpdateCameraFollow()
+{
+	const UAnimBenchViewSettings* Settings = GetDefault<UAnimBenchViewSettings>();
+	USkeletalMeshComponent* Mesh = GetPreviewMesh ? GetPreviewMesh() : nullptr;
+
+	TOptional<FVector> Target;
+	if (Mesh && Mesh->GetSkeletalMeshAsset() && Settings->CameraFollow != EAnimBenchCameraFollow::Off)
+	{
+		const FBoxSphereBounds Bounds = Mesh->CalcBounds(Mesh->GetComponentTransform());
+		switch (Settings->CameraFollow)
+		{
+		case EAnimBenchCameraFollow::Character:
+			Target = Bounds.Origin;
+			break;
+		case EAnimBenchCameraFollow::Root:
+			// The root bone usually sits on the floor; keep the height of the character's middle, so the view does not bob.
+			Target = FVector(Mesh->GetBoneTransform(0).GetLocation().X, Mesh->GetBoneTransform(0).GetLocation().Y, Bounds.Origin.Z);
+			break;
+		case EAnimBenchCameraFollow::Bone:
+		{
+			const int32 BoneIndex = Mesh->GetBoneIndex(Settings->CameraFollowBone);
+			if (BoneIndex != INDEX_NONE)
+			{
+				Target = Mesh->GetBoneTransform(BoneIndex).GetLocation();
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	// Starting to follow, or following something else: start from where it is now, without moving the camera.
+	const bool bSameTarget = LastFollowMode == Settings->CameraFollow && LastFollowBone == Settings->CameraFollowBone && LastFollowMesh.Get() == Mesh;
+	if (Target.IsSet() && LastFollowTarget.IsSet() && bSameTarget)
+	{
+		const FVector Offset = Target.GetValue() - LastFollowTarget.GetValue();
+		if (!Offset.IsNearlyZero(0.01))
+		{
+			SetViewLocation(GetViewLocation() + Offset);
+			SetLookAtLocation(GetLookAtLocation() + Offset);
+			Invalidate();
+		}
+	}
+	LastFollowTarget = Target;
+	LastFollowMode = Settings->CameraFollow;
+	LastFollowBone = Settings->CameraFollowBone;
+	LastFollowMesh = Mesh;
 }
 
 void FAnimBenchViewportClient::ProcessClick(FSceneView& View, HHitProxy* HitProxy, FKey Key, EInputEvent Event, uint32 HitX, uint32 HitY)

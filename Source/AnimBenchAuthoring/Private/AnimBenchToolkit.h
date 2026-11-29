@@ -34,11 +34,11 @@ class USkeleton;
 /**
  * The AnimBench editor tab.
  *
- *   +-------------------------+----------+
- *   |        Viewport         | Details  |
- *   +-------------------------+----------+
- *   |             Timeline (Sequencer)   |
- *   +------------------------------------+
+ *   +-------------------------+-----------------------------------+
+ *   |        Viewport         | Details (Preview Scene Settings)  |
+ *   +-------------------------+-----------------------------------+
+ *   |   Timeline (Sequencer)  | Pose Library                      |
+ *   +-------------------------+-----------------------------------+
  *
  * The character lives in the toolkit's own preview world. Nothing is taken from a level.
  */
@@ -159,6 +159,25 @@ public:
 
 	/** How many onion skin ghosts are shown, and how many trajectory points are drawn (for scripts and tests). */
 	void GetViewAidCounts(int32& OutGhosts, int32& OutTrajectoryPoints) const;
+	/** True when the reference pose copy (Show > Reference Pose) is shown. */
+	bool IsReferencePoseShown() const;
+
+	/** The floor's height in the viewport (cm). */
+	float GetFloorHeight() const;
+	/** Moves the viewport floor and saves the height with the asset (Preview Scene > Floor Height). Only changes the view. */
+	void SetFloorHeight(float Height);
+	/** Saves the viewport camera with the asset; the tab opens with it (Camera > Save Camera as Default). Perspective only. */
+	bool SavePreviewCamera();
+	bool CanSavePreviewCamera() const;
+	/** Forgets the saved camera: the tab frames the character when it opens. */
+	void ClearPreviewCamera();
+	bool HasPreviewCamera() const;
+	/** Where the viewport camera is and where it looks. False when there is no viewport. */
+	bool GetViewportCamera(FVector& OutLocation, FRotator& OutRotation) const;
+	void SetViewportCamera(const FVector& Location, const FRotator& Rotation);
+
+	/** The character's skeletal mesh component, or null when there is no character. */
+	USkeletalMeshComponent* GetPreviewMeshComponent() const;
 
 	/** Sets the playback range (the export range) in timeline frames, as one undoable step. */
 	void SetPlaybackFrames(int32 Start, int32 End);
@@ -327,7 +346,11 @@ private:
 	 */
 	UAnimMontage* ExportMontage(UAnimSequence& Animation, USkeletalMesh* Mesh, FText& OutWarning);
 	void FrameCharacter();
-	USkeletalMeshComponent* GetPreviewMeshComponent() const;
+	/** The view the tab opens with: the camera saved with the asset, otherwise the character framed. */
+	void ApplyStartCamera();
+	/** Puts the viewport floor at the asset's Floor Height. */
+	void ApplyFloorHeight();
+	TSharedRef<SDockTab> SpawnTab_PreviewSettings(const FSpawnTabArgs& Args);
 	FText GetViewportMessage() const;
 
 	UObject* GetPlaybackContext() const;
@@ -372,4 +395,8 @@ private:
 	static const FName PoseLibraryTabId;
 	/** Sequencer's curve editor tab (the name Sequencer looks for). */
 	static const FName SequencerCurvesTabId;
+
+public:
+	/** Epic's Preview Scene Settings panel (lighting, background, floor), opened from the viewport's preview scene menu. */
+	static const FName PreviewSettingsTabId;
 };

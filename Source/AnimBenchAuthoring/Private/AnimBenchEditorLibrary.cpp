@@ -415,6 +415,105 @@ void UAnimBenchEditorLibrary::GetViewAidCounts(UAnimBenchSequence* Sequence, int
 	}
 }
 
+void UAnimBenchEditorLibrary::SetCameraFollow(EAnimBenchCameraFollow Mode, FName Bone)
+{
+	UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+	Settings->CameraFollow = Mode;
+	if (Mode == EAnimBenchCameraFollow::Bone)
+	{
+		Settings->CameraFollowBone = Bone;
+	}
+	Settings->SaveConfig();
+}
+
+void UAnimBenchEditorLibrary::SetShowReferencePose(bool bShow)
+{
+	UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+	Settings->bShowReferencePose = bShow;
+	Settings->SaveConfig();
+}
+
+bool UAnimBenchEditorLibrary::IsReferencePoseShown(UAnimBenchSequence* Sequence)
+{
+	const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	return Toolkit && Toolkit->IsReferencePoseShown();
+}
+
+bool UAnimBenchEditorLibrary::SetPreviewFloorHeight(UAnimBenchSequence* Sequence, float Height)
+{
+	if (!Sequence)
+	{
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		Toolkit->SetFloorHeight(Height);
+	}
+	else
+	{
+		Sequence->PreviewFloorHeight = Height;
+		Sequence->MarkPackageDirty();
+	}
+	return true;
+}
+
+float UAnimBenchEditorLibrary::GetPreviewFloorHeight(UAnimBenchSequence* Sequence)
+{
+	if (const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		return Toolkit->GetFloorHeight();
+	}
+	return Sequence ? Sequence->PreviewFloorHeight : 0.0f;
+}
+
+bool UAnimBenchEditorLibrary::SavePreviewCamera(UAnimBenchSequence* Sequence)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit || !Toolkit->SavePreviewCamera())
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("SavePreviewCamera: open %s in its AnimBench tab, with the viewport in Perspective."), *GetNameSafe(Sequence));
+		return false;
+	}
+	return true;
+}
+
+bool UAnimBenchEditorLibrary::ClearPreviewCamera(UAnimBenchSequence* Sequence)
+{
+	if (!Sequence)
+	{
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		Toolkit->ClearPreviewCamera();
+	}
+	else if (Sequence->PreviewCamera.bSaved)
+	{
+		Sequence->PreviewCamera = FAnimBenchPreviewCamera();
+		Sequence->MarkPackageDirty();
+	}
+	return true;
+}
+
+bool UAnimBenchEditorLibrary::GetViewportCamera(UAnimBenchSequence* Sequence, FVector& OutLocation, FRotator& OutRotation)
+{
+	OutLocation = FVector::ZeroVector;
+	OutRotation = FRotator::ZeroRotator;
+	const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	return Toolkit && Toolkit->GetViewportCamera(OutLocation, OutRotation);
+}
+
+bool UAnimBenchEditorLibrary::SetViewportCamera(UAnimBenchSequence* Sequence, FVector Location, FRotator Rotation)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		return false;
+	}
+	Toolkit->SetViewportCamera(Location, Rotation);
+	return true;
+}
+
 UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)
 {
 	return Sequence ? Sequence->ControlRig.LoadSynchronous(/*bForceLoad*/ true) : nullptr;

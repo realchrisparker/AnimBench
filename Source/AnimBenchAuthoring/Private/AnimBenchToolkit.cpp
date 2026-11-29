@@ -26,6 +26,7 @@
 #include "AnimBenchViewAids.h"
 #include "AnimBenchViewportClient.h"
 #include "SAnimBenchViewport.h"
+#include "SAdvancedPreviewDetailsTab.h"
 
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -91,6 +92,7 @@ const FName FAnimBenchToolkit::DetailsTabId(TEXT("AnimBench_Details"));
 const FName FAnimBenchToolkit::TimelineTabId(TEXT("AnimBench_Timeline"));
 const FName FAnimBenchToolkit::SequencerCurvesTabId(TEXT("SequencerGraphEditor"));
 const FName FAnimBenchToolkit::PoseLibraryTabId(TEXT("AnimBench_PoseLibrary"));
+const FName FAnimBenchToolkit::PreviewSettingsTabId(TEXT("AnimBench_PreviewSceneSettings"));
 
 namespace AnimBenchToolkitPrivate
 {
@@ -308,12 +310,13 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 
 	// The preview world and the editor mode manager have to exist before the tabs are created.
 	PreviewScene = MakeShared<FAnimBenchPreviewScene>(FPreviewScene::ConstructionValues().AllowAudioPlayback(false).ShouldSimulatePhysics(false).ForceUseMovementComponentInNonGameWorld(true));
+	ApplyFloorHeight();
 	CreateEditorModeManager();
 
 	CreateDetailsView();
 
-	// Left: the viewport over the timeline. Right: Details over the Pose Library.
-	const TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("AnimBench_Layout_v2")
+	// Left: the viewport over the timeline. Right: Details (with the Preview Scene Settings tab beside it, closed) over the Pose Library.
+	const TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("AnimBench_Layout_v3")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -348,6 +351,8 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 					FTabManager::NewStack()
 					->SetSizeCoefficient(0.55f)
 					->AddTab(DetailsTabId, ETabState::OpenedTab)
+					->AddTab(PreviewSettingsTabId, ETabState::ClosedTab)
+					->SetForegroundTab(DetailsTabId)
 				)
 				->Split
 				(
@@ -384,6 +389,7 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 				ViewAids->Draw(View, PDI);
 			}
 		};
+		ViewportWidget->GetAnimBenchViewportClient()->GetPreviewMesh = [this]() { return GetPreviewMeshComponent(); };
 	}
 
 	if (UTransBuffer* TransBuffer = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr)
@@ -504,7 +510,7 @@ void FAnimBenchToolkit::SetupCharacter()
 
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	ActivateControlRigEditMode();
-	FrameCharacter();
+	ApplyStartCamera();
 }
 
 AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
@@ -1301,6 +1307,120 @@ void FAnimBenchToolkit::FrameCharacter()
 			ViewportWidget->GetAnimBenchViewportClient()->FrameBounds(FBoxSphereBounds(Box));
 		}
 	}
+}
+
+void FAnimBenchToolkit::ApplyStartCamera()
+{
+	const TSharedPtr<FAnimBenchViewportClient> Client = ViewportWidget.IsValid() ? ViewportWidget->GetAnimBenchViewportClient() : nullptr;
+	if (!Client || !Sequence || !Sequence->PreviewCamera.bSaved)
+	{
+		FrameCharacter();
+		return;
+	}
+	const FAnimBenchPreviewCamera& Camera = Sequence->PreviewCamera;
+	Client->SetViewportType(LVT_Perspective);
+	Client->SetViewLocation(Camera.Location);
+	Client->SetViewRotation(Camera.Rotation);
+	Client->SetLookAtLocation(Camera.LookAt);
+	Client->ViewFOV = Camera.FieldOfView;
+	Client->Invalidate();
+}
+
+void FAnimBenchToolkit::ApplyFloorHeight()
+{
+	if (PreviewScene.IsValid() && Sequence)
+	{
+		// The scene's floor offset is the distance below the origin.
+		PreviewScene->SetFloorOffset(-Sequence->PreviewFloorHeight);
+	}
+}
+
+float FAnimBenchToolkit::GetFloorHeight() const
+{
+	return PreviewScene.IsValid() ? -PreviewScene->GetFloorOffset() : (Sequence ? Sequence->PreviewFloorHeight : 0.0f);
+}
+
+void FAnimBenchToolkit::SetFloorHeight(float Height)
+{
+	if (!Sequence)
+	{
+		return;
+	}
+	// A view setting, like the camera: not an undo step (the spin box would make one per pixel dragged).
+	if (Sequence->PreviewFloorHeight != Height)
+	{
+		Sequence->PreviewFloorHeight = Height;
+		Sequence->MarkPackageDirty();
+	}
+	ApplyFloorHeight();
+	if (ViewportWidget.IsValid())
+	{
+		ViewportWidget->GetAnimBenchViewportClient()->Invalidate();
+	}
+}
+
+bool FAnimBenchToolkit::CanSavePreviewCamera() const
+{
+	const TSharedPtr<FAnimBenchViewportClient> Client = ViewportWidget.IsValid() ? ViewportWidget->GetAnimBenchViewportClient() : nullptr;
+	return Client && Client->IsPerspective() && Sequence;
+}
+
+bool FAnimBenchToolkit::SavePreviewCamera()
+{
+	if (!CanSavePreviewCamera())
+	{
+		return false;
+	}
+	const TSharedPtr<FAnimBenchViewportClient> Client = ViewportWidget->GetAnimBenchViewportClient();
+	FAnimBenchPreviewCamera& Camera = Sequence->PreviewCamera;
+	Camera.bSaved = true;
+	Camera.Location = Client->GetViewLocation();
+	Camera.Rotation = Client->GetViewRotation();
+	Camera.LookAt = Client->GetLookAtLocation();
+	Camera.FieldOfView = Client->ViewFOV;
+	Sequence->MarkPackageDirty();
+	return true;
+}
+
+void FAnimBenchToolkit::ClearPreviewCamera()
+{
+	if (Sequence && Sequence->PreviewCamera.bSaved)
+	{
+		Sequence->PreviewCamera = FAnimBenchPreviewCamera();
+		Sequence->MarkPackageDirty();
+	}
+}
+
+bool FAnimBenchToolkit::HasPreviewCamera() const
+{
+	return Sequence && Sequence->PreviewCamera.bSaved;
+}
+
+bool FAnimBenchToolkit::GetViewportCamera(FVector& OutLocation, FRotator& OutRotation) const
+{
+	const TSharedPtr<FAnimBenchViewportClient> Client = ViewportWidget.IsValid() ? ViewportWidget->GetAnimBenchViewportClient() : nullptr;
+	if (!Client)
+	{
+		return false;
+	}
+	OutLocation = Client->GetViewLocation();
+	OutRotation = Client->GetViewRotation();
+	return true;
+}
+
+void FAnimBenchToolkit::SetViewportCamera(const FVector& Location, const FRotator& Rotation)
+{
+	if (const TSharedPtr<FAnimBenchViewportClient> Client = ViewportWidget.IsValid() ? ViewportWidget->GetAnimBenchViewportClient() : nullptr)
+	{
+		Client->SetViewLocation(Location);
+		Client->SetViewRotation(Rotation);
+		Client->Invalidate();
+	}
+}
+
+bool FAnimBenchToolkit::IsReferencePoseShown() const
+{
+	return ViewAids && ViewAids->IsReferencePoseShown();
 }
 
 UObject* FAnimBenchToolkit::GetPlaybackContext() const
@@ -3239,6 +3359,12 @@ void FAnimBenchToolkit::RegisterTabSpawners(const TSharedRef<FTabManager>& InTab
 		.SetGroup(Category)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste"));
 
+	InTabManager->RegisterTabSpawner(PreviewSettingsTabId, FOnSpawnTab::CreateSP(this, &FAnimBenchToolkit::SpawnTab_PreviewSettings))
+		.SetDisplayName(LOCTEXT("PreviewSettingsTab", "Preview Scene Settings"))
+		.SetTooltipText(LOCTEXT("PreviewSettingsTabTooltip", "Lighting, background, floor and post processing of the viewport (Epic's preview scene profiles, shared with the other asset editors)."))
+		.SetGroup(Category)
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "ViewportToolbar.PreviewSceneSettings"));
+
 	// Sequencer's Curve Editor button opens its curves in a tab of this name, which the host has to provide (empty: Sequencer fills
 	// it). Without it the button does nothing. Epic's Actor Sequence editor registers it the same way.
 	InTabManager->RegisterTabSpawner(SequencerCurvesTabId, FOnSpawnTab::CreateLambda([](const FSpawnTabArgs&)
@@ -3259,6 +3385,16 @@ void FAnimBenchToolkit::UnregisterTabSpawners(const TSharedRef<FTabManager>& InT
 	InTabManager->UnregisterTabSpawner(TimelineTabId);
 	InTabManager->UnregisterTabSpawner(SequencerCurvesTabId);
 	InTabManager->UnregisterTabSpawner(PoseLibraryTabId);
+	InTabManager->UnregisterTabSpawner(PreviewSettingsTabId);
+}
+
+TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_PreviewSettings(const FSpawnTabArgs& Args)
+{
+	return SNew(SDockTab)
+		.Label(LOCTEXT("PreviewSettingsTabLabel", "Preview Scene Settings"))
+		[
+			SNew(SAdvancedPreviewDetailsTab, PreviewScene.ToSharedRef())
+		];
 }
 
 TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_PoseLibrary(const FSpawnTabArgs& Args)
@@ -3275,6 +3411,8 @@ TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_Viewport(const FSpawnTabArgs& A
 	ViewportWidget = SNew(SAnimBenchViewport)
 		.ModeTools(&GetEditorModeManager())
 		.PreviewScene(PreviewScene)
+		.Toolkit(StaticCastSharedRef<FAnimBenchToolkit>(AsShared()))
+		.PreviewSettingsTabId(PreviewSettingsTabId)
 		.Message_Raw(this, &FAnimBenchToolkit::GetViewportMessage);
 
 	return SNew(SDockTab)

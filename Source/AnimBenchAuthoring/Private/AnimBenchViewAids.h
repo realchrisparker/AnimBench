@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AnimBenchEditorLibrary.h"
 #include "Misc/FrameTime.h"
 #include "TickableEditorObject.h"
 #include "UObject/Object.h"
@@ -41,6 +42,18 @@ public:
 	/** Draw the path of each selected control across the playback range, with a dot on every frame. */
 	UPROPERTY(config, EditAnywhere, Category = "Trajectories")
 	bool bShowTrajectories = false;
+
+	/** Show a see-through copy of the character in its reference pose (the pose the mesh was modelled in). */
+	UPROPERTY(config, EditAnywhere, Category = "Reference Pose")
+	bool bShowReferencePose = false;
+
+	/** What the viewport camera follows (Camera menu > Follow). */
+	UPROPERTY(config, EditAnywhere, Category = "Camera")
+	EAnimBenchCameraFollow CameraFollow = EAnimBenchCameraFollow::Off;
+
+	/** The bone the camera follows with Follow > Bone. */
+	UPROPERTY(config, EditAnywhere, Category = "Camera")
+	FName CameraFollowBone;
 };
 
 /**
@@ -63,6 +76,8 @@ public:
 
 	int32 GetNumVisibleGhosts() const;
 	int32 GetNumTrajectoryPoints() const;
+	/** True when the reference pose copy is shown. */
+	bool IsReferencePoseShown() const;
 
 	//~ FTickableEditorObject interface
 	virtual void Tick(float DeltaTime) override;
@@ -75,6 +90,10 @@ private:
 	void OnMovieSceneDataChanged(EMovieSceneDataChangeType ChangeType);
 	FString GetSelectionSignature() const;
 	UPoseableMeshComponent* GetOrCreateGhost(int32 Index);
+	/** A see-through, unselectable copy of the mesh in the preview world, left out of game view (so of pose thumbnails). */
+	UPoseableMeshComponent* CreateGhostComponent();
+	/** Shows, updates or hides the reference pose copy (Show > Reference Pose). */
+	void UpdateReferencePoseGhost();
 	static UMaterialInterface* GetGhostMaterial();
 
 	FAnimBenchToolkit& Toolkit;
@@ -87,6 +106,7 @@ private:
 	};
 	TArray<FTrail> Trails;
 	TArray<TWeakObjectPtr<UPoseableMeshComponent>> Ghosts;
+	TWeakObjectPtr<UPoseableMeshComponent> ReferencePoseGhost;
 
 	bool bDirty = true;
 	bool bSampling = false;

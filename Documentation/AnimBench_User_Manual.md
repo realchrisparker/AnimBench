@@ -60,7 +60,7 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 ```
 
 - **Viewport:** the character with its Control Rig controls. The camera works as in other editor viewports (see [Posing and keying](#6-posing-and-keying)).
-- **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings.
+- **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings. **Preview Scene Settings** opens as a tab beside it (see [Viewport and preview settings](#viewport-and-preview-settings)).
 - **Pose Library:** saved poses to reuse (see [Pose Library](#pose-library)).
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
@@ -75,6 +75,29 @@ The toolbar has these AnimBench tools:
 - **Export** bakes the animation into an Animation Sequence asset.
 
 **Playback** (Details panel): the **Playback Range** is the frames Export bakes, the same as the timeline's green and red markers; the line under it gives its length. **Fit to Clips** sets it to the animation clips, **Fit to Keys** from the first key to the last. **Loop Playback** makes the timeline play the range over and over (only the preview; whether the exported animation loops is **Export > Loop**).
+
+### Viewport and preview settings
+
+The viewport toolbar is the one Unreal's asset editors have: move / rotate / scale and snapping on the left; on the right the **camera** menu (Perspective and the orthographic views, field of view, camera speed), the **view mode** (Lit, Unlit, Wireframe...), **Show** flags, performance, and the **Preview Scene** menu. None of these settings change your keys or the exported animation.
+
+**Preview Scene** menu (the last icon on the viewport toolbar):
+
+- **Preview scene profiles:** the lighting, sky and floor presets of Unreal's asset viewers (Epic Headquarters, Grey Wireframe, Grey Ambient, and any you make).
+- **Background**, **Floor** and **Post Processing** turn those parts of the scene on and off (shortcuts I, O and P with the viewport focused).
+- **Floor Height** moves the floor up or down (cm), for characters whose feet are not at the origin. It is saved with the AnimBench Sequence; the skeletal mesh is not changed.
+- **Preview Scene Settings...** opens Unreal's Preview Scene Settings panel as a tab beside Details: light strength and colour, the sky picture, the background colour (with Background off), the floor mesh and material, and post processing. **Add Profile** makes your own profile.
+- Hold **K** and drag in the viewport to turn the sky, or hold **L** and drag to turn the light.
+
+Profiles are Unreal's own and shared with the other asset editors (the Skeletal Mesh, Animation and Static Mesh editors). Changing one changes it there too, and the shared profiles are saved in your project's `Config/DefaultEditor.ini`.
+
+**Camera** menu (Perspective), AnimBench section:
+
+- **Follow:** **Off** (the camera stays where you put it), **Character** (moves with the middle of the character), **Root** (moves with the root bone, at the height of the character's middle) or **Bone** (pick any bone from a searchable list). The camera keeps its angle and distance, so a character that travels, or a hand you are working on, stays in view. Orbiting (Alt + drag) still works. Kept per user.
+- **Save Camera as Default:** this AnimBench Sequence opens with the current view (Perspective only). **Clear Default Camera** goes back to framing the character when it opens. The view is saved with the asset.
+
+**Show** menu, AnimBench section:
+
+- **Reference Pose:** a light grey, see-through copy of the character in its reference pose (the pose the mesh was modelled in), to compare against. The animation keeps playing and stays editable. Like the onion skin, it is left out of pose thumbnails. Kept per user.
 
 ## 5. Choosing the character and the Control Rig
 
@@ -135,6 +158,7 @@ Rigs made for a character are not affected; they have their own designed control
 - Middle drag: pan.
 - Mouse wheel: zoom.
 - **Frame Character** (toolbar): point the camera at the character again.
+- **Follow** and **Save Camera as Default** (the viewport's **Perspective** menu): see [Viewport and preview settings](#viewport-and-preview-settings).
 - **Orthographic views** (the viewport's **Perspective** menu): the character stands at the origin facing +Y, the way skeletal meshes are modelled, as in Unreal's own animation and Control Rig editors. The view names are world directions, so **Left** shows the character's front, **Right** its back, and **Front** and **Back** its sides. (The mesh is not turned to face +X as in a level: Epic's Control Rig controls are only drawn in the right place on an unturned mesh outside the level editor.)
 
 A left drag without Alt is a box select, not a camera move, as in Epic's Control Rig editor. You can turn this off with Epic's Control Rig Editor setting **Left Mouse Drag Does Marquee** (search for it in **Edit > Editor Preferences**).
@@ -328,6 +352,11 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_current_frame(sequence, frame)`, `get_current_frame(sequence)` | Move the playhead (timeline frames) or read where it is. The tab must be open. |
 | `fit_playback_range_to_clips(sequence)`, `fit_playback_range_to_keys(sequence)` | Same as Fit to Clips and Fit to Keys. Undoable. The playback range itself can be set with `unreal.MovieSceneSequenceExtensions.set_playback_start` and `set_playback_end`. |
 | `set_onion_skin(show, ghosts_before=2, ghosts_after=2, frames_between=5)`, `set_trajectories(show)` | Same as the Onion Skin menu (kept per user). |
+| `set_camera_follow(mode, bone="")` | Same as Camera > Follow (kept per user): `mode` is an `unreal.AnimBenchCameraFollow` (`OFF`, `CHARACTER`, `ROOT`, `BONE`); `bone` is the bone for `BONE`. |
+| `set_show_reference_pose(show)`, `is_reference_pose_shown(sequence)` | Same as Show > Reference Pose (kept per user), and whether the open tab shows it. |
+| `set_preview_floor_height(sequence, height)`, `get_preview_floor_height(sequence)` | Same as Preview Scene > Floor Height (cm), saved with the asset. Works with the tab closed too. |
+| `save_preview_camera(sequence)`, `clear_preview_camera(sequence)` | Same as Camera > Save Camera as Default and Clear Default Camera. Saving needs the tab open, in Perspective. |
+| `get_viewport_camera(sequence)`, `set_viewport_camera(sequence, location, rotation)` | Read (returns location and rotation) or move the camera of the open tab. |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
 | `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |
@@ -406,6 +435,8 @@ A rig made for one skeleton cannot drive another, so the Control Rig track was r
 - Onion skin ghosts are hidden while the timeline plays, and trajectories are drawn for up to 12 selected controls. The first time ghosts appear in an editor session, Unreal compiles their see-through material, so they can show plain for a moment.
 - The tween shortcuts (Home, End, U) work while the viewport has focus, not while the timeline has it. With the timeline focused, **U** is Sequencer's own shortcut for its **Keyed** filter, which hides every track without keys (the filter button turns red); press U again in the timeline, or untick Keyed in the filter menu, to show them again.
 - A Transform track that moves the character away from the origin makes the Control Rig controls draw where the character would be at the origin: outside the level editor, Epic's Control Rig editing assumes an unmoved mesh. To move the character, key the rig's root control instead.
+- Preview scene profiles are Unreal's and shared with the other asset editors. Turning the light with **L** + drag is saved into the profile, and **Reset Profile** in the Preview Scene Settings panel does not reset the light's direction; to undo it, turn the light back, or edit `DirectionalLightRotation` in `Config/DefaultEditor.ini` (the default is Pitch -40, Yaw -67.5).
+- The character cannot be turned on a turntable, as in the Animation editor: Epic's Control Rig controls only line up with an unturned mesh outside the level editor. Orbit the camera instead (Alt + drag).
 - Running several AnimBench Python calls in one go (one script, one editor tick) can put them in a single undo step: Sequencer finishes its own updates on the next tick.
 
 ---
