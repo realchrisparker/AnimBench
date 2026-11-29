@@ -4,10 +4,10 @@ Internal. Not shipped (see `Config/FilterPlugin.ini`): buyers get `README.md`, `
 
 ## Where things are
 
-- `Source/AnimBenchAuthoring`: the authoring asset and tab. Editor type, so nothing ships in a game build. `AnimBenchControlRigBuilder` is Create Control Rig (#40): it writes the rig's hierarchy and graph through Epic's controllers. Rigs it makes use only Epic's nodes, so they don't depend on AnimBench.
+- `Source/AnimBenchAuthoring`: the authoring asset and tab. Editor type, so nothing ships in a game build. `AnimBenchChecks` holds the checks (#20) that Export runs and that `AnimBenchScripting`'s `AnimBenchReportLibrary` and Content Browser menus run on existing assets. `AnimBenchControlRigBuilder` is Create Control Rig (#40): it writes the rig's hierarchy and graph through Epic's controllers. Rigs it makes use only Epic's nodes, so they don't depend on AnimBench.
 - `Source/AnimBenchScripting`: the scripting libraries for Animation Sequences, Blend Spaces and Skeletons (issues #18, #19, #21, #22) and their Content Browser right-click > AnimBench menu (#38). Editor type; depends on `AnimBenchAuthoring` for `LogAnimBench`, the shared dialogs (`AnimBenchEditorDialogs.h`) and the foot analysis (`AnimBenchFootAnalysis.h`), which the Timing menu uses too.
 - `Documentation/`: the user manual and the Python examples. Shipped.
-- `Docs/Tests/`: test scripts for the scripting tools (`test_19_...`, `test_21_...`, `test_22_...`, `test_38_39_...`, `test_40_...`; the last two run in steps over editor ticks with `abtest.run_steps`). Run with Tools > Execute Python Script; each copies what it needs into `/Game/_AnimBenchTest`, shows PASS / FAIL in a dialog, and changes nothing outside that folder. A start on rank 31 (automated tests).
+- `Docs/Tests/`: test scripts for the scripting tools (`test_19_...`, `test_20_...`, `test_21_...`, `test_22_...`, `test_38_39_...`, `test_40_...`; the ones that use an AnimBench tab run in steps over editor ticks with `abtest.run_steps`). Run with Tools > Execute Python Script; each copies what it needs into `/Game/_AnimBenchTest`, shows PASS / FAIL in a dialog, and changes nothing outside that folder. A start on rank 31 (automated tests).
 - `Docs/`: internal notes. [Features.md](Features.md) is the ranked plan and the record of what was checked; [Phase0_Notes.md](Phase0_Notes.md) and [Phase1_Notes.md](Phase1_Notes.md) are the spike notes.
 - Issues and the project board: GitHub `realchrisparker/AnimBench`, project "AnimBench".
 

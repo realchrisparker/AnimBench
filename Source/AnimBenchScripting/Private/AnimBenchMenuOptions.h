@@ -149,3 +149,19 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Copy")
 	TObjectPtr<USkeleton> Source;
 };
+
+/** Choices of Content Browser > folder > AnimBench > Check Animations. */
+UCLASS(Transient)
+class UAnimBenchCheckFolderOptions : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	/** The skeleton every animation in the folder should use. Leave it empty to skip that check. */
+	UPROPERTY(EditAnywhere, Category = "Check")
+	TObjectPtr<USkeleton> ExpectedSkeleton;
+
+	/** Check the sub-folders too. */
+	UPROPERTY(EditAnywhere, Category = "Check")
+	bool bIncludeSubfolders = true;
+};

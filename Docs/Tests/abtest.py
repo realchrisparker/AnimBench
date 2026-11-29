@@ -41,6 +41,13 @@ def fresh_folder(path):
     return path
 
 
+def close_animbench_tabs():
+    """Closes every open AnimBench tab: the tests find the character by looking for the one AnimBench preview in the editor."""
+    editors = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem)
+    for sequence in unreal.ObjectIterator(unreal.AnimBenchSequence):
+        editors.close_all_editors_for_asset(sequence)
+
+
 def copy(source, folder, name=None):
     name = name or source.split("/")[-1]
     return lib.duplicate_asset(source, "%s/%s" % (folder, name))

@@ -9,6 +9,7 @@
 #include "AnimBenchFootAnalysis.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchMenuOptions.h"
+#include "AnimBenchReportLibrary.h"
 #include "AnimBenchSettings.h"
 #include "AnimBenchSkeletonLibrary.h"
 
@@ -18,6 +19,8 @@
 #include "Animation/BlendSpace.h"
 #include "Animation/BlendSpace1D.h"
 #include "Animation/Skeleton.h"
+#include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "AssetToolsModule.h"
 #include "Engine/SkeletalMesh.h"
 #include "ContentBrowserMenuContexts.h"
@@ -456,6 +459,86 @@ namespace AnimBenchScriptingMenusPrivate
 		}
 	}
 
+	// ---- Checks and reports (issue #20) ----
+
+	/** Opens the asset of a check result (double-click in the results list). */
+	void OpenResultAsset(const FAnimBenchCheckResult& Result)
+	{
+		if (UObject* Asset = FSoftObjectPath(Result.Asset).TryLoad(); Asset && GEditor)
+		{
+			GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Asset);
+		}
+	}
+
+	void ShowResults(const TArray<FAnimBenchCheckResult>& Results, int32 NumChecked, const FText& What)
+	{
+		if (Results.IsEmpty())
+		{
+			AnimBenchDialogs::Notify(FText::Format(LOCTEXT("CheckClean", "No problems found in {0} ({1} animations checked)."), What, NumChecked), true);
+			return;
+		}
+		AnimBenchDialogs::ShowCheckResults(
+			FText::Format(LOCTEXT("CheckResultsTitle", "Check Animations: {0} problem(s) in {1}"), Results.Num(), What),
+			LOCTEXT("CheckResultsIntro", "Double-click a line to open its asset. Project Settings > AnimBench > Export Checks sets what counts as an error, and turns checks off."),
+			Results, FText::GetEmpty(), &OpenResultAsset);
+	}
+
+	/** Animation asset > AnimBench > Check. */
+	void CheckAssets(const TArray<FSoftObjectPath>& Paths)
+	{
+		TArray<UObject*> Assets = LoadSelected<UObject>(Paths);
+		ShowResults(UAnimBenchReportLibrary::CheckAnimAssets(Assets), Assets.Num(),
+			Assets.Num() == 1 ? FText::FromString(Assets[0]->GetName()) : FText::Format(LOCTEXT("SelectedAssets", "{0} selected assets"), Assets.Num()));
+	}
+
+	/** Animation asset > AnimBench > Describe. */
+	void DescribeAssets(const TArray<FSoftObjectPath>& Paths)
+	{
+		TArray<FString> Lines;
+		for (UObject* Asset : LoadSelected<UObject>(Paths))
+		{
+			if (!Lines.IsEmpty())
+			{
+				Lines.Add(FString());
+			}
+			Lines.Append(UAnimBenchReportLibrary::DescribeAnimAsset(Asset));
+		}
+		AnimBenchDialogs::ShowText(LOCTEXT("DescribeTitle", "Describe"), FString::Join(Lines, LINE_TERMINATOR));
+	}
+
+	/** Folder > AnimBench > Check Animations... */
+	void CheckFolders(const TArray<FString>& Folders)
+	{
+		UAnimBenchCheckFolderOptions* Options = NewObject<UAnimBenchCheckFolderOptions>();
+		if (!AnimBenchDialogs::ShowOptions(LOCTEXT("CheckFolderTitle", "Check Animations"), Options, LOCTEXT("CheckFolderOk", "Check"),
+			FText::Format(LOCTEXT("CheckFolderIntro", "Checks every animation sequence, montage and blend space in {0}."), FText::FromString(FString::Join(Folders, TEXT(", "))))))
+		{
+			return;
+		}
+
+		TArray<FAnimBenchCheckResult> Results;
+		for (const FString& Folder : Folders)
+		{
+			Results.Append(UAnimBenchReportLibrary::CheckAnimFolder(Folder, Options->ExpectedSkeleton, Options->bIncludeSubfolders));
+		}
+		// How many assets were looked at, for the summary.
+		FARFilter Filter;
+		for (const FString& Folder : Folders)
+		{
+			Filter.PackagePaths.Add(FName(*Folder));
+		}
+		Filter.bRecursivePaths = Options->bIncludeSubfolders;
+		Filter.bRecursiveClasses = true;
+		Filter.ClassPaths.Add(UAnimSequence::StaticClass()->GetClassPathName());
+		Filter.ClassPaths.Add(UAnimMontage::StaticClass()->GetClassPathName());
+		Filter.ClassPaths.Add(UBlendSpace::StaticClass()->GetClassPathName());
+		TArray<FAssetData> Found;
+		IAssetRegistry::GetChecked().GetAssets(Filter, Found);
+
+		AnimBenchChecks::Sort(Results);
+		ShowResults(Results, Found.Num(), FText::FromString(FString::Join(Folders, TEXT(", "))));
+	}
+
 	// ---- Menu building ----
 
 	using FAction = void (*)(const TArray<FSoftObjectPath>&);
@@ -505,8 +588,49 @@ void AnimBenchScriptingMenus::Register()
 	using namespace AnimBenchScriptingMenusPrivate;
 	FToolMenuOwnerScoped OwnerScoped(MenuOwner);
 
-	ExtendAssetMenu("ContentBrowser.AssetContextMenu.AnimSequence", UAnimSequence::StaticClass(), [](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
+	// Check and Describe, on every kind of animation asset (issue #20).
+	const auto AddReportEntries = [](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
 	{
+		AddEntry(Section, "AnimBench_Check", LOCTEXT("MenuCheck", "Check"),
+			LOCTEXT("MenuCheckTooltip", "Runs AnimBench's checks on the selected animations (wrong skeleton, additive base pose, missing notify classes, montage slots and sections, loop seam, root motion, blend space sync...) and lists what they find."),
+			"Icons.Check", Paths, &CheckAssets);
+		AddEntry(Section, "AnimBench_Describe", LOCTEXT("MenuDescribe", "Describe"),
+			LOCTEXT("MenuDescribeTooltip", "A summary of each selected animation (length, settings, markers, notifies, curves, slots, sections, samples) that you can copy."),
+			"Icons.Info", Paths, &DescribeAssets);
+	};
+
+	// Folder > AnimBench > Check Animations...
+	if (UToolMenu* FolderMenu = UToolMenus::Get()->ExtendMenu("ContentBrowser.FolderContextMenu"))
+	{
+		FToolMenuSection& Section = FolderMenu->FindOrAddSection("PathContextBulkOperations");
+		Section.AddDynamicEntry("AnimBenchFolderTools", FNewToolMenuSectionDelegate::CreateLambda([](FToolMenuSection& InSection)
+		{
+			const UContentBrowserFolderContext* Context = InSection.FindContext<UContentBrowserFolderContext>();
+			const TArray<FString> Folders = Context ? Context->GetSelectedPackagePaths() : TArray<FString>();
+			if (Folders.IsEmpty())
+			{
+				return;
+			}
+			InSection.AddSubMenu(
+				"AnimBench_FolderTools",
+				LOCTEXT("AnimBenchFolderSubMenu", "AnimBench"),
+				LOCTEXT("AnimBenchFolderSubMenuTooltip", "AnimBench tools for the animations in this folder."),
+				FNewToolMenuDelegate::CreateLambda([Folders](UToolMenu* SubMenu)
+				{
+					SubMenu->AddSection("AnimBenchTools").AddMenuEntry("AnimBench_CheckFolder",
+						LOCTEXT("MenuCheckFolder", "Check Animations..."),
+						LOCTEXT("MenuCheckFolderTooltip", "Runs AnimBench's checks on every animation sequence, montage and blend space in the folder (and its sub-folders), optionally against the skeleton they should all use."),
+						FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Check"),
+						FToolUIActionChoice(FExecuteAction::CreateLambda([Folders]() { CheckFolders(Folders); })));
+				}),
+				false,
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.AnimSequence"));
+		}));
+	}
+
+	ExtendAssetMenu("ContentBrowser.AssetContextMenu.AnimSequence", UAnimSequence::StaticClass(), [AddReportEntries](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
+	{
+		AddReportEntries(Section, Paths);
 		AddEntry(Section, "AnimBench_FootSyncMarkers", LOCTEXT("MenuFootMarkers", "Add Foot Sync Markers"),
 			LOCTEXT("MenuFootMarkersTooltip", "Finds where the feet plant in each selected animation and adds LeftFootDown / RightFootDown sync markers there (on a Sync notify track), replacing ones with those names. For walks, jogs, runs and strafes."),
 			"AnimNotifyEditor.AnimSyncMarker", Paths, &AddFootSyncMarkers);
@@ -527,8 +651,9 @@ void AnimBenchScriptingMenus::Register()
 			"Icons.Refresh", Paths, &FixMissingNotifies);
 	});
 
-	ExtendAssetMenu("ContentBrowser.AssetContextMenu.AnimMontage", UAnimMontage::StaticClass(), [](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
+	ExtendAssetMenu("ContentBrowser.AssetContextMenu.AnimMontage", UAnimMontage::StaticClass(), [AddReportEntries](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
 	{
+		AddReportEntries(Section, Paths);
 		AddEntry(Section, "AnimBench_FixNotifies", LOCTEXT("MenuFixNotifies", "Fix Missing Notifies..."),
 			LOCTEXT("MenuFixNotifiesTooltip", "Finds notifies whose class is missing (they do nothing) and gives them a class you pick."),
 			"Icons.Refresh", Paths, &FixMissingNotifies);
@@ -537,8 +662,9 @@ void AnimBenchScriptingMenus::Register()
 	for (const TCHAR* ClassName : { TEXT("BlendSpace"), TEXT("BlendSpace1D"), TEXT("AimOffsetBlendSpace"), TEXT("AimOffsetBlendSpace1D") })
 	{
 		ExtendAssetMenu(FName(FString(TEXT("ContentBrowser.AssetContextMenu.")) + ClassName), UBlendSpace::StaticClass(),
-			[](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
+			[AddReportEntries](FToolMenuSection& Section, const TArray<FSoftObjectPath>& Paths)
 			{
+				AddReportEntries(Section, Paths);
 				AddEntry(Section, "AnimBench_RescaleAxis", LOCTEXT("MenuRescale", "Rescale Axis..."),
 					LOCTEXT("MenuRescaleTooltip", "Changes an axis range and moves the samples with it, so they keep their places (the blend space editor leaves them behind)."),
 					"Icons.Transform", Paths, &RescaleAxis);

@@ -29,8 +29,17 @@ struct FAnimBenchFootBones
 	float ForwardYaw = 90.f;
 };
 
+/** How a check's problems are reported (issue #20): not at all, as a warning (Export asks first), or as an error (Export stops). */
+UENUM(BlueprintType)
+enum class EAnimBenchCheckSeverity : uint8
+{
+	Off,
+	Warning,
+	Error
+};
+
 /** Project-wide AnimBench settings (Project Settings > Plugins > AnimBench). */
-UCLASS(Config = AnimBench, DefaultConfig, meta = (DisplayName = "AnimBench"))
+UCLASS(Config = AnimBench, DefaultConfig, BlueprintType, meta = (DisplayName = "AnimBench"))
 class ANIMBENCHAUTHORING_API UAnimBenchSettings : public UDeveloperSettings
 {
 	GENERATED_BODY()
@@ -79,6 +88,98 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Foot Tools")
 	TMap<TSoftObjectPtr<USkeleton>, FAnimBenchFootBones> FootBones;
+
+	// ---- Export checks (issue #20) ----
+	// Each check's severity: Error stops an export, Warning asks first (Export Anyway / Cancel), Off skips the check. The same checks run
+	// on existing animations (Content Browser > AnimBench > Check). A property's name is its check's name in the results.
+
+	/** Check the animation before every Export. Python's export_to_anim_sequence stops on errors too. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks")
+	bool bCheckBeforeExport = true;
+
+	/** No character, or a playback range of zero frames. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity NothingToExport = EAnimBenchCheckSeverity::Error;
+
+	/** An animation for another skeleton: the export target, an animation clip on the timeline, or (when an expected skeleton is given) a checked asset. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity WrongSkeleton = EAnimBenchCheckSeverity::Error;
+
+	/** Additive with a base pose type that needs a clip but has none, a base clip on another skeleton, or a base frame past the clip's end. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity AdditiveBasePose = EAnimBenchCheckSeverity::Error;
+
+	/** A montage slot the skeleton does not have: the montage would not play. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity MontageSlot = EAnimBenchCheckSeverity::Error;
+
+	/** Montage sections without a name, with a repeated name, on one frame, or linking to a section that does not exist. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity MontageSections = EAnimBenchCheckSeverity::Error;
+
+	/** A notify whose class is missing (often a deleted Blueprint): it does nothing. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity MissingNotifyClass = EAnimBenchCheckSeverity::Error;
+
+	/** An animation of zero length. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity ZeroLength = EAnimBenchCheckSeverity::Error;
+
+	/** A blend space with no samples, a sample without an animation, or an invalid sample. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity BlendSpaceSamples = EAnimBenchCheckSeverity::Error;
+
+	/** A blend space that mixes additive and full-pose samples. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity BlendSpaceAdditiveMix = EAnimBenchCheckSeverity::Error;
+
+	/** Rig keys before the start or after the end of the playback range: they are not exported. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity KeysOutsideRange = EAnimBenchCheckSeverity::Warning;
+
+	/** Loop is on, but the last frame differs from the first (Loop Seam Distance / Angle): the animation pops each time it loops. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity LoopSeam = EAnimBenchCheckSeverity::Warning;
+
+	/** Root motion is on but the root does not move; or the root travels with root motion off and Force Root Lock off. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity RootMotion = EAnimBenchCheckSeverity::Warning;
+
+	/** A looping animation that travels has no sync markers: blend spaces will let the feet drift. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity FootSyncMarkers = EAnimBenchCheckSeverity::Warning;
+
+	/** A bone (not the root, the root's children or a helper bone) away from its reference length by more than Stretched Bone Percent. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity StretchedBones = EAnimBenchCheckSeverity::Warning;
+
+	/** Notifies, sync markers or montage sections outside the playback range: they are not exported. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity PastTheEnd = EAnimBenchCheckSeverity::Warning;
+
+	/** Blend space samples whose lengths differ (Blend Space Length Percent) with no sync marker shared by all, or with markers on only some. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity BlendSpaceSync = EAnimBenchCheckSeverity::Warning;
+
+	/** A blend space that mixes root motion and in-place samples. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Severity")
+	EAnimBenchCheckSeverity BlendSpaceRootMotionMix = EAnimBenchCheckSeverity::Warning;
+
+	/** Loop Seam: how far (cm) a bone may be between the first and last frame. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Thresholds", meta = (ClampMin = "0", Units = "cm"))
+	float LoopSeamDistance = 1.0f;
+
+	/** Loop Seam: how much (degrees) a bone may turn between the first and last frame. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Thresholds", meta = (ClampMin = "0", Units = "deg"))
+	float LoopSeamAngle = 2.0f;
+
+	/** Stretched Bones: how far (percent) a bone's length may differ from the reference pose. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Thresholds", meta = (ClampMin = "0"))
+	float StretchedBonePercent = 1.0f;
+
+	/** Blend Space Sync: how much (percent of the longest) sample lengths may differ before they need shared sync markers. */
+	UPROPERTY(Config, EditAnywhere, Category = "Export Checks|Thresholds", meta = (ClampMin = "0"))
+	float BlendSpaceLengthPercent = 10.0f;
 
 	/** True when the bone's name matches one of HelperBonePatterns. */
 	bool IsHelperBone(const FName& BoneName) const;

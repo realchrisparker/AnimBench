@@ -130,6 +130,7 @@ def new_anim(name):
 def baseline_setup():
     # The same walk under the Basic FK rig: the export the new rig must match. (The walk asset itself is not the reference: every
     # export differs from it on helper bones such as weapon_r and the twist correctives, whatever the rig.)
+    abtest.close_animbench_tabs()
     lib.duplicate_asset(ANIMS + "/Walk/MF_Unarmed_Walk_Fwd", FOLDER + "/MF_Walk")
     a = unreal.AssetToolsHelpers.get_asset_tools().create_asset("AB_FK", FOLDER, unreal.AnimBenchSequence, unreal.AnimBenchSequenceFactory())
     a.set_editor_property("preview_mesh", unreal.load_asset(MESH))

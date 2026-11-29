@@ -7,6 +7,7 @@
 class USkeleton;
 class UObject;
 struct FAnimBenchFootBones;
+struct FAnimBenchCheckResult;
 
 /** Small modal dialogs and notifications shared by AnimBench's menus. */
 namespace AnimBenchDialogs
@@ -19,6 +20,14 @@ namespace AnimBenchDialogs
 
 	/** Shows read-only text that can be selected and copied, with a Copy button. */
 	ANIMBENCHAUTHORING_API void ShowText(const FText& Title, const FString& Text);
+
+	/**
+	 * Shows check results (issue #20) as a list, errors first: severity, asset, frame and message, with Copy. Double-clicking a row calls
+	 * OnOpen with it. With ContinueText set the window is modal and has a second button (for example Export Anyway): returns true when it
+	 * was clicked. Without it, the window stays open beside the editor and the function returns false straight away.
+	 */
+	ANIMBENCHAUTHORING_API bool ShowCheckResults(const FText& Title, const FText& Intro, const TArray<FAnimBenchCheckResult>& Results,
+		const FText& ContinueText = FText::GetEmpty(), TFunction<void(const FAnimBenchCheckResult&)> OnOpen = nullptr);
 
 	/** A notification in the editor's corner (green tick or red cross). */
 	ANIMBENCHAUTHORING_API void Notify(const FText& Text, bool bSuccess);

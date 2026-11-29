@@ -337,6 +337,33 @@ A message appears when the export is done, with a link to the new asset in the C
 
 Exporting is not an undo step. Undo after an export undoes your last edit, not the export.
 
+### Checks before exporting
+
+Before it writes anything, Export checks the animation for common mistakes:
+
+- **Errors stop the export.** A window lists the problems and nothing is written. It stays open beside the editor while you fix them.
+- **Warnings ask first.** The same list, with **Export Anyway** and **Cancel**.
+- **Nothing found:** Export goes ahead as usual.
+
+Double-click a line to move the playhead to its frame. To run the checks without exporting, use the small menu next to **Export** > **Check Without Exporting**.
+
+| Check | Default | What it catches |
+| --- | --- | --- |
+| Nothing To Export | Error | No character, or a playback range with no frames. |
+| Wrong Skeleton | Error | An animation clip on the timeline made for another skeleton. |
+| Additive Base Pose | Error | Additive export with no base pose animation where one is needed, a base pose animation on another skeleton, or a base frame past its end. |
+| Montage Slot | Error | Also Export a Montage, with a slot the skeleton doesn't have: the montage would not play. |
+| Montage Sections | Error | Montage sections without a name, with a repeated name, or on one frame. |
+| Missing Notify Class | Error | A notify with no class (usually a deleted Blueprint): it would do nothing. |
+| Keys Outside Range | Warning | Rig keys before the start or after the end of the playback range: they are not exported. |
+| Loop Seam | Warning | Loop is on, but the last frame differs from the first by more than 1 cm or 2°: the animation pops each time it loops. |
+| Root Motion | Warning | Root motion on with a root that doesn't move; or a root that travels with root motion and Force Root Lock off (the character snaps back). |
+| Foot Sync Markers | Warning | A looping animation that travels has no sync markers: in a blend space the feet drift. **Timing > Add Foot Sync Markers** fixes it. |
+| Stretched Bones | Warning | Location keys on a bone's FK control that change its length by more than 1%, usually a slip with the move tool. |
+| Past The End | Warning | Notifies, sync markers or montage sections outside the playback range: they are not exported. |
+
+Each check can be made an error, a warning or turned off, and the thresholds changed, in **Project Settings > AnimBench > Export Checks** ([section 11](#11-project-settings)). There you can also turn the checks off for Export altogether.
+
 ### Export settings
 
 The **Export** section of the Details panel holds what Export writes besides the motion. The settings are saved in the AnimBench Sequence, so every export gives the same result. They are applied to the exported assets each time, so change them here rather than in the exported animation.
@@ -372,6 +399,13 @@ Save the Montage together with the animation.
 - **Helper Bone Patterns:** bones whose Basic FK rig controls are hidden (see [Helper controls](#helper-controls-basic-fk-rig)). `*` matches anything, and case does not matter. The defaults are `ik_*`, `*twist*`, `*weapon*`, `*attach*`, `*socket*`, `*_end`, `VB *`, `interaction` and `center_of_mass`. A changed list applies to an asset the next time it is opened.
 - **Hide Unskinned Bones** (on by default): also hide the Basic FK rig controls of bones the Preview Mesh does not skin.
 - **Pose Library Folder:** where the Pose Library keeps its poses (`/Game/AnimBench/Poses` by default). Its sub-folders are the library's categories.
+- **Export Checks:**
+  - **Check Before Export** (on by default) runs the checks before every export, from the toolbar and from Python.
+  - **Severity** sets each check to Error, Warning or Off (see [Checks before exporting](#checks-before-exporting)). The same severities apply when you check existing animations from the Content Browser.
+  - **Thresholds:**
+    - Loop Seam Distance (1 cm) and Angle (2°);
+    - Stretched Bone Percent (1%);
+    - Blend Space Length Percent (10%).
 - **Foot Bones** (Foot Tools): for skeletons whose feet are not `foot_l` and `foot_r`, their foot bones and which way the character faces (**Forward Yaw**: 90 when it faces +Y like the UE5 Mannequin, 0 when it faces +X). The foot tools fill this in the first time they meet such a skeleton; edit it here.
 
 The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
@@ -407,7 +441,8 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
 | `create_control_rig(mesh_or_skeleton, object_path="")` | The same as Create Control Rig: builds a rig for a skeletal mesh or a skeleton (a skeleton uses its preview mesh). An empty `object_path` means `CR_<name>` next to the skeleton; an existing Control Rig there is rebuilt in place. Not saved. Returns the rig, to pass to `set_control_rig`, or `None`. |
-| `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |
+| `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. The export checks run first: an error stops the export (returns `False`), warnings are written to the Output Log and the export goes ahead. |
+| `check_export(sequence)` | The export checks without exporting: a list of problems, each with `asset`, `check`, `severity` (`unreal.AnimBenchCheckSeverity.ERROR` or `WARNING`), `message` and `frame` (a timeline frame, or -1). Empty when there is nothing to report. |
 | `add_foot_sync_markers(sequence, left_foot="", right_foot="")`, `add_footstep_notifies(sequence, notify_class)`, `measure_move_speed(sequence)` | Same as the Timing menu. Empty foot names use the skeleton's foot bones. The first two return how many they added (-1 when they could not run); `measure_move_speed` returns `(velocity, speed, direction)` or `None`. The tab must be open. |
 | `add_preview_attachment(sequence, mesh, attach_to, location, rotation, scale)`, `clear_preview_attachments(sequence)` | Add an entry to Preview Attachments, or remove them all. Undoable. |
 | `get_shown_preview_attachments(sequence)` | What the open tab shows on the character, as `"Mesh@Socket"`. |
@@ -447,7 +482,7 @@ Run them with **Tools > Execute Python Script**, or paste them into the Output L
 
 ## 13. Scripting tools: sequences, blend spaces and skeletons
 
-Besides AnimBench Sequences, AnimBench has script functions for the animation assets you already have: Animation Sequences, Blend Spaces and Skeletons. They do jobs that otherwise mean clicking through each asset by hand, and that Unreal's own Python API cannot do. Call them from editor Python or from Editor Utility Blueprints (category **AnimBench**).
+Besides AnimBench Sequences, AnimBench has script functions for the animation assets you already have: Animation Sequences, Blend Spaces and Skeletons, and checks for common mistakes in them ([Checking animations](#checking-animations)). They do jobs that otherwise mean clicking through each asset by hand, and that Unreal's own Python API cannot do. Call them from editor Python or from Editor Utility Blueprints (category **AnimBench**).
 
 They all work the same way:
 
@@ -463,6 +498,9 @@ The most used tools are on the Content Browser's right-click menu, under **AnimB
 
 | Right-click on | Item | What it does |
 | --- | --- | --- |
+| Folders | **Check Animations...** | Runs the checks (see [Checking animations](#checking-animations)) on every sequence, montage and blend space in the folder and its sub-folders, optionally against the skeleton they should all use. |
+| Sequences, Montages, Blend Spaces | **Check** | The same checks on the selected assets. |
+| | **Describe** | A summary of each selected asset that you can copy. |
 | Animation Sequences | **Add Foot Sync Markers** | LeftFootDown / RightFootDown sync markers where the feet plant, on a **Sync** notify track. |
 | | **Add Footstep Notifies at Markers...** | Asks for a notify class (and track name); a notify goes at each foot marker. Clips without markers get them first. |
 | | **Measure Move Speed** | A list of each clip's speed and direction, which you can copy. |
@@ -521,6 +559,35 @@ changed = unreal.AnimBenchAnimSequenceLibrary.apply_sequence_settings(clips, set
 | `create_locomotion_blend_space(clips, package_path, asset_name, direction_step=45, min_speed=10, left_foot_bone="foot_l", right_foot_bone="foot_r", mesh_forward_yaw=90)` | Same as Create Locomotion Blend Space in the Content Browser: each clip that travels goes at its own direction (rounded to `direction_step`; a backward clip on both -180 and 180) and speed; the first clip slower than `min_speed` is the idle at the centre. Direction runs -180 to 180 (wrapped), Speed from 0 to the fastest clip rounded up to 100. Returns the new blend space, or `None` when no clip travels. |
 
 Example 5 does the same step by step with `get_anim_move_speed`, if you want to change how clips are placed.
+
+### Checking animations
+
+The checks Export runs also work on animations you already have: bought packs, retargeted clips, the files of a whole character. Use the Content Browser (above) or Python. The results window lists errors first. Double-click a line to open its asset.
+
+| On | Check | Default |
+| --- | --- | --- |
+| Any | **Wrong Skeleton**, when you give the skeleton they should use | Error |
+| Animation Sequences | **Zero Length** | Error |
+| | **Additive Base Pose**: the base pose animation is missing, on another skeleton, or too short for its frame | Error |
+| | **Missing Notify Class** | Error |
+| | **Loop Seam**, **Root Motion**, **Foot Sync Markers** (as for Export, from the clip's own settings) | Warning |
+| | **Stretched Bones**: a bone whose length changes during the clip by more than 1% (being steadily a little off the reference pose, as retargeted clips often are, is not reported) | Warning |
+| Montages | **Zero Length**, **Missing Notify Class** | Error |
+| | **Montage Slot**: a slot the skeleton doesn't have | Error |
+| | **Montage Sections**: no name, a repeated name, two on one frame, or a link to a section that does not exist | Error |
+| Blend Spaces | **Blend Space Samples**: no samples, a sample without an animation, an invalid sample | Error |
+| | **Blend Space Additive Mix**: additive and full-pose samples mixed | Error |
+| | **Blend Space Sync**: sample lengths differing by more than 10% with no sync marker shared by every sample, or markers on only some samples (the feet drift) | Warning |
+| | **Blend Space Root Motion Mix**: root motion and in-place samples mixed | Warning |
+
+`unreal.AnimBenchReportLibrary`:
+
+| Function | What it does |
+| --- | --- |
+| `check_anim_assets(assets, expected_skeleton=None)` | Checks a list of animation assets. Returns the problems (`asset`, `check`, `severity`, `message`, `frame`), errors first; empty when clean. |
+| `check_anim_folder(path, expected_skeleton=None, recursive=True)` | The same for every sequence, montage and blend space in a folder. |
+| `lint_anim_folder(path, expected_skeleton=None, recursive=True)` | The same as text, one line per problem (`Error   AS_Walk (frame 12): ...`). |
+| `describe_anim_asset(asset)` | The summary, one line per fact: skeleton, length and frames, loop, root motion, additive, compression, sync markers, notifies and curves; a montage's slots and sections; a blend space's axes and samples. |
 
 ### Skeletons
 

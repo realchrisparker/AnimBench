@@ -47,6 +47,7 @@ def timing_sections(track_class):
 
 
 def setup():
+    abtest.close_animbench_tabs()
     lib.duplicate_asset(ANIMS + "/Walk/MF_Unarmed_Walk_Fwd", FOLDER + "/MF_Walk")
     a = unreal.AssetToolsHelpers.get_asset_tools().create_asset("AB_Timing", FOLDER, unreal.AnimBenchSequence, unreal.AnimBenchSequenceFactory())
     a.set_editor_property("preview_mesh", unreal.load_asset("/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"))

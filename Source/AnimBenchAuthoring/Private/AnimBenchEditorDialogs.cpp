@@ -2,6 +2,7 @@
 
 #include "AnimBenchEditorDialogs.h"
 
+#include "AnimBenchChecks.h"
 #include "AnimBenchFootBonesOptions.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchSettings.h"
@@ -12,6 +13,7 @@
 #include "HAL/PlatformApplicationMisc.h"
 #include "IDetailsView.h"
 #include "Interfaces/IMainFrameModule.h"
+#include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "Styling/AppStyle.h"
@@ -22,6 +24,8 @@
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SWindow.h"
+#include "Widgets/Views/SListView.h"
+#include "Widgets/Views/STableRow.h"
 #include "Widgets/Text/STextBlock.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AnimBenchFootBonesOptions)
@@ -196,6 +200,173 @@ void AnimBenchDialogs::ShowText(const FText& Title, const FString& Text)
 		]);
 
 	AnimBenchDialogsPrivate::AddModal(Window);
+}
+
+bool AnimBenchDialogs::ShowCheckResults(const FText& Title, const FText& Intro, const TArray<FAnimBenchCheckResult>& InResults, const FText& ContinueText,
+	TFunction<void(const FAnimBenchCheckResult&)> OnOpen)
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return false;
+	}
+
+	TArray<FAnimBenchCheckResult> Sorted = InResults;
+	AnimBenchChecks::Sort(Sorted);
+	using FRow = TSharedPtr<FAnimBenchCheckResult>;
+	TSharedRef<TArray<FRow>> Rows = MakeShared<TArray<FRow>>();
+	FString AllText;
+	for (const FAnimBenchCheckResult& Result : Sorted)
+	{
+		Rows->Add(MakeShared<FAnimBenchCheckResult>(Result));
+		AllText += AnimBenchChecks::ToLine(Result) + LINE_TERMINATOR;
+	}
+
+	const bool bModal = !ContinueText.IsEmpty();
+	TSharedRef<SWindow> Window = SNew(SWindow)
+		.Title(Title)
+		.SizingRule(ESizingRule::UserSized)
+		.ClientSize(FVector2D(900, 420))
+		.SupportsMinimize(!bModal)
+		.SupportsMaximize(!bModal);
+	TWeakPtr<SWindow> WeakWindow = Window;
+	TSharedRef<bool> bContinue = MakeShared<bool>(false);
+
+	const auto Close = [WeakWindow]()
+	{
+		if (const TSharedPtr<SWindow> Pinned = WeakWindow.Pin())
+		{
+			Pinned->RequestDestroyWindow();
+		}
+		return FReply::Handled();
+	};
+
+	TSharedRef<SUniformGridPanel> Buttons = SNew(SUniformGridPanel).SlotPadding(FMargin(4, 0));
+	int32 Column = 0;
+	Buttons->AddSlot(Column++, 0)
+	[
+		SNew(SButton)
+		.HAlign(HAlign_Center)
+		.Text(LOCTEXT("Copy", "Copy"))
+		.OnClicked_Lambda([AllText]()
+		{
+			FPlatformApplicationMisc::ClipboardCopy(*AllText);
+			return FReply::Handled();
+		})
+	];
+	if (bModal)
+	{
+		Buttons->AddSlot(Column++, 0)
+		[
+			SNew(SButton)
+			.HAlign(HAlign_Center)
+			.Text(ContinueText)
+			.OnClicked_Lambda([bContinue, Close]()
+			{
+				*bContinue = true;
+				return Close();
+			})
+		];
+	}
+	Buttons->AddSlot(Column++, 0)
+	[
+		SNew(SButton)
+		.HAlign(HAlign_Center)
+		.Text(bModal ? LOCTEXT("Cancel", "Cancel") : LOCTEXT("Close", "Close"))
+		.OnClicked_Lambda(Close)
+	];
+
+	Window->SetContent(
+		SNew(SBorder)
+		.BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder"))
+		.Padding(8)
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+			[
+				SNew(STextBlock)
+				.Text(Intro)
+				.AutoWrapText(true)
+				.Visibility(Intro.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible)
+			]
+			+ SVerticalBox::Slot().FillHeight(1.f)
+			[
+				SNew(SListView<FRow>)
+				.ListItemsSource(&Rows.Get())
+				.SelectionMode(ESelectionMode::Single)
+				.OnMouseButtonDoubleClick_Lambda([OnOpen](FRow Row)
+				{
+					if (Row.IsValid() && OnOpen)
+					{
+						OnOpen(*Row);
+					}
+				})
+				.OnGenerateRow_Lambda([Rows](FRow Row, const TSharedRef<STableViewBase>& Owner)
+				{
+					const bool bError = Row->Severity == EAnimBenchCheckSeverity::Error;
+					return SNew(STableRow<FRow>, Owner)
+						.ToolTipText(FText::FromString(Row->Asset + TEXT("\n") + Row->Check.ToString()))
+						[
+							SNew(SHorizontalBox)
+							+ SHorizontalBox::Slot().AutoWidth().Padding(2, 2, 8, 2).VAlign(VAlign_Top)
+							[
+								SNew(SBox).WidthOverride(64)
+								[
+									SNew(STextBlock)
+									.Text(bError ? LOCTEXT("Error", "Error") : LOCTEXT("Warning", "Warning"))
+									.ColorAndOpacity(bError ? FLinearColor(1.0f, 0.25f, 0.2f) : FLinearColor(1.0f, 0.75f, 0.1f))
+								]
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(2, 2, 8, 2).VAlign(VAlign_Top)
+							[
+								SNew(SBox).WidthOverride(200)
+								[
+									SNew(STextBlock)
+									.Text(FText::FromString(FPackageName::ObjectPathToObjectName(Row->Asset)))
+								]
+							]
+							+ SHorizontalBox::Slot().AutoWidth().Padding(2, 2, 8, 2).VAlign(VAlign_Top)
+							[
+								SNew(SBox).WidthOverride(70)
+								[
+									SNew(STextBlock)
+									.Text(Row->Frame >= 0 ? FText::Format(LOCTEXT("Frame", "frame {0}"), Row->Frame) : FText::GetEmpty())
+								]
+							]
+							+ SHorizontalBox::Slot().FillWidth(1.f).Padding(2)
+							[
+								SNew(STextBlock)
+								.Text(FText::FromString(Row->Message))
+								.AutoWrapText(true)
+							]
+						];
+				})
+			]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(0, 8, 0, 0)
+			[
+				Buttons
+			]
+		]);
+
+	if (bModal)
+	{
+		AnimBenchDialogsPrivate::AddModal(Window);
+		return *bContinue;
+	}
+
+	TSharedPtr<SWindow> Parent;
+	if (FModuleManager::Get().IsModuleLoaded("MainFrame"))
+	{
+		Parent = FModuleManager::LoadModuleChecked<IMainFrameModule>("MainFrame").GetParentWindow();
+	}
+	if (Parent.IsValid())
+	{
+		FSlateApplication::Get().AddWindowAsNativeChild(Window, Parent.ToSharedRef());
+	}
+	else
+	{
+		FSlateApplication::Get().AddWindow(Window);
+	}
+	return false;
 }
 
 void AnimBenchDialogs::Notify(const FText& Text, const bool bSuccess)

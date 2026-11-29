@@ -59,8 +59,20 @@ public:
 	 */
 	bool ExportToAnimSequence(UAnimSequence* Target, FText& OutError, UAnimMontage** OutMontage = nullptr, FText* OutWarning = nullptr);
 
-	/** Asks where to save, then exports to a new (or chosen existing, which is overwritten) AnimSequence. */
+	/**
+	 * Asks where to save, then exports to a new (or chosen existing, which is overwritten) AnimSequence. First, unless Project Settings >
+	 * AnimBench > Check Before Export is off, the export checks run (issue #20): errors stop the export and list the problems; warnings ask.
+	 */
 	void Export();
+
+	/**
+	 * The export checks (issue #20): what is wrong with exporting this sequence as it is, errors first. Bakes the animation in memory for
+	 * the motion checks. Frames are timeline frames. Empty when there is nothing to report.
+	 */
+	TArray<struct FAnimBenchCheckResult> CheckExport();
+
+	/** Export > Check Without Exporting: runs the export checks and shows the problems (or says there are none). */
+	void CheckWithoutExporting();
 
 	// ---- Timing menu (foot tools on the animation being made) ----
 
@@ -256,6 +268,10 @@ private:
 	TSharedRef<SWidget> MakePoseMenu();
 	/** The Onion Skin toolbar menu: onion skin on/off with ghost counts and spacing, and trajectories on/off. */
 	TSharedRef<SWidget> MakeOnionSkinMenu();
+	/** The Export button's menu: Check Without Exporting. */
+	TSharedRef<SWidget> MakeExportMenu();
+	/** Runs the export checks before an export: true when the export can go ahead (nothing found, or warnings and Export Anyway). */
+	bool ConfirmExportChecks();
 	/** The Timing toolbar menu: foot sync markers, footstep notifies and move speed for the animation being made. */
 	TSharedRef<SWidget> MakeTimingMenu();
 	/** Bakes the sequence (rig plus clips, over the playback range) into an animation in memory, the same way Export does. */

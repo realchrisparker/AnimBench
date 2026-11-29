@@ -58,6 +58,21 @@ bool UAnimBenchEditorLibrary::ExportToAnimSequence(UAnimBenchSequence* Sequence,
 		return false;
 	}
 
+	if (GetDefault<UAnimBenchSettings>()->bCheckBeforeExport)
+	{
+		const TArray<FAnimBenchCheckResult> Results = Toolkit->CheckExport();
+		for (const FAnimBenchCheckResult& Result : Results)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("Export check: %s"), *AnimBenchChecks::ToLine(Result));
+		}
+		if (AnimBenchChecks::HasErrors(Results))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("Export of %s stopped by the export checks (errors above). Fix them, or change their severity in Project Settings > AnimBench > Export Checks."),
+				*Sequence->GetName());
+			return false;
+		}
+	}
+
 	FText Error;
 	if (!Toolkit->ExportToAnimSequence(Target, Error))
 	{
@@ -65,6 +80,17 @@ bool UAnimBenchEditorLibrary::ExportToAnimSequence(UAnimBenchSequence* Sequence,
 		return false;
 	}
 	return true;
+}
+
+TArray<FAnimBenchCheckResult> UAnimBenchEditorLibrary::CheckExport(UAnimBenchSequence* Sequence)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CheckExport: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return {};
+	}
+	return Toolkit->CheckExport();
 }
 
 bool UAnimBenchEditorLibrary::SetPreviewMesh(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh)

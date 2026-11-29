@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AnimBenchChecks.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Templates/SubclassOf.h"
 #include "AnimBenchEditorLibrary.generated.h"
@@ -56,10 +57,19 @@ class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunction
 public:
 	/**
 	 * Bakes an AnimBench Sequence into an existing AnimSequence, the same as the Export button. The AnimBench tab for the sequence has
-	 * to be open (the character lives in that tab). Returns false and logs why when it cannot export.
+	 * to be open (the character lives in that tab). Returns false and logs why when it cannot export. Unless Project Settings > AnimBench >
+	 * Check Before Export is off, the export checks run first: an error stops the export (each problem is logged), warnings are logged and
+	 * the export goes ahead.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Export")
 	static bool ExportToAnimSequence(UAnimBenchSequence* Sequence, UAnimSequence* Target);
+
+	/**
+	 * The checks Export runs first (the same as Export > Check Without Exporting): what is wrong with exporting the sequence as it is,
+	 * errors first, with timeline frames. Empty when there is nothing to report. The tab must be open.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Export")
+	static TArray<FAnimBenchCheckResult> CheckExport(UAnimBenchSequence* Sequence);
 
 	/**
 	 * Sets the character's mesh, the same as picking it in the Details panel, but without asking questions; it can be undone. When the

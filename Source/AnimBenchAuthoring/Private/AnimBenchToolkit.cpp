@@ -2,6 +2,7 @@
 
 #include "AnimBenchToolkit.h"
 
+#include "AnimBenchChecks.h"
 #include "AnimBenchControlRigBuilder.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchPreviewCharacter.h"
@@ -1951,6 +1952,319 @@ void FAnimBenchToolkit::WriteMontageSections(UAnimMontage& Montage, float Length
 	}));
 }
 
+TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExport()
+{
+	using namespace AnimBenchToolkitPrivate;
+	TArray<FAnimBenchCheckResult> Results;
+	const FString Label = Sequence->GetPathName();
+	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	const USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	const USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
+	if (!Skeleton || !Sequencer.IsValid() || !MovieScene) // the character is missing: nothing else can be checked
+	{
+		AnimBenchChecks::Add(Results, Label, TEXT("NothingToExport"), TEXT("There is no character to export: set a Preview Mesh."));
+		return Results;
+	}
+
+	// Timeline frames (display rate), the frames the results report.
+	const FFrameRate TickRate = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	const auto ToFrame = [TickRate, DisplayRate](FFrameNumber Tick) { return FFrameRate::TransformTime(FFrameTime(Tick), TickRate, DisplayRate).RoundToFrame().Value; };
+	const TRange<FFrameNumber> Range = MovieScene->GetPlaybackRange();
+	const FFrameNumber Start = Range.GetLowerBoundValue();
+	const FFrameNumber End = Range.GetUpperBoundValue();
+	if (ToFrame(End) <= ToFrame(Start))
+	{
+		AnimBenchChecks::Add(Results, Label, TEXT("NothingToExport"), TEXT("The playback range has no frames: set its Start and End in Details > Playback."));
+		return Results;
+	}
+
+	// Animation clips made for another skeleton.
+	for (const UMovieSceneSection* Clip : GetAllAnimationClips())
+	{
+		const UMovieSceneSkeletalAnimationSection* AnimClip = Cast<UMovieSceneSkeletalAnimationSection>(Clip);
+		const UAnimSequenceBase* Animation = AnimClip ? AnimClip->Params.Animation.Get() : nullptr;
+		if (Animation && Animation->GetSkeleton() && !Skeleton->IsCompatibleForEditor(Animation->GetSkeleton()))
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("WrongSkeleton"), FString::Printf(TEXT("The animation clip %s is for skeleton %s, not %s. Remove it, or use a clip made for this character."),
+				*Animation->GetName(), *Animation->GetSkeleton()->GetName(), *Skeleton->GetName()), ToFrame(Clip->GetInclusiveStartFrame()));
+		}
+	}
+
+	// Export settings: additive base pose, montage slot.
+	if (Settings.AdditiveAnimType != AAT_None)
+	{
+		AnimBenchChecks::CheckAdditiveBase(Label, Skeleton, Settings.AdditiveAnimType, Settings.BasePoseType, Settings.BasePoseAnimation.LoadSynchronous(),
+			Settings.BasePoseFrame, Results);
+	}
+	if (Settings.bExportMontage)
+	{
+		const FName Slot = Settings.MontageSlot.IsNone() ? FAnimSlotGroup::DefaultSlotName : Settings.MontageSlot;
+		if (!Skeleton->ContainsSlotName(Slot))
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("MontageSlot"), FString::Printf(
+				TEXT("Export > Montage Slot is '%s', which skeleton %s does not have, so the montage would not play. Pick another slot, or add it in the Skeleton editor (Anim Slot Manager)."),
+				*Slot.ToString(), *Skeleton->GetName()));
+		}
+	}
+
+	// The timing tracks.
+	const TArray<const UAnimBenchNotifySection*> Notifies = GetTimingSections<UAnimBenchNotifyTrack, UAnimBenchNotifySection>(*Sequence);
+	const TArray<const UAnimBenchMarkerSection*> SyncMarkers = GetTimingSections<UAnimBenchSyncMarkerTrack, UAnimBenchMarkerSection>(*Sequence);
+	const TArray<const UAnimBenchMarkerSection*> MontageSections = Settings.bExportMontage
+		? GetTimingSections<UAnimBenchMontageSectionTrack, UAnimBenchMarkerSection>(*Sequence) : TArray<const UAnimBenchMarkerSection*>();
+
+	for (const UAnimBenchNotifySection* Notify : Notifies)
+	{
+		if (!Notify->Notify && !Notify->NotifyState && Notify->NotifyName.IsNone())
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("MissingNotifyClass"),
+				TEXT("A notify on the Notifies track has no class (it was probably a Blueprint that was deleted), so it would do nothing. Give it a class or a name in Details, or delete it."),
+				ToFrame(Notify->GetInclusiveStartFrame()));
+		}
+	}
+
+	TSet<FName> SectionNames;
+	TMap<int32, FName> SectionFrames;
+	for (const UAnimBenchMarkerSection* Section : MontageSections)
+	{
+		const int32 Frame = ToFrame(Section->GetInclusiveStartFrame());
+		if (Section->MarkerName.IsNone())
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("MontageSections"), TEXT("A montage section has no name."), Frame);
+			continue;
+		}
+		if (SectionNames.Contains(Section->MarkerName))
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("MontageSections"), FString::Printf(TEXT("Two montage sections are called '%s'."), *Section->MarkerName.ToString()), Frame);
+		}
+		SectionNames.Add(Section->MarkerName);
+		if (const FName* Other = SectionFrames.Find(Frame))
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("MontageSections"), FString::Printf(TEXT("Montage sections '%s' and '%s' are on the same frame."), *Other->ToString(), *Section->MarkerName.ToString()), Frame);
+		}
+		SectionFrames.Add(Frame, Section->MarkerName);
+	}
+
+	// Things outside the playback range are not exported.
+	{
+		int32 Outside = 0;
+		int32 FirstFrame = INDEX_NONE;
+		const auto Count = [&](const UMovieSceneSection* Section)
+		{
+			const FFrameNumber At = Section->GetInclusiveStartFrame();
+			if (At < Start || At > End)
+			{
+				++Outside;
+				FirstFrame = FirstFrame == INDEX_NONE ? ToFrame(At) : FMath::Min(FirstFrame, ToFrame(At));
+			}
+		};
+		for (const UAnimBenchNotifySection* Section : Notifies) { Count(Section); }
+		for (const UAnimBenchMarkerSection* Section : SyncMarkers) { Count(Section); }
+		for (const UAnimBenchMarkerSection* Section : MontageSections) { Count(Section); }
+		if (Outside > 0)
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("PastTheEnd"), FString::Printf(
+				TEXT("%d notifies, sync markers or montage sections are outside the playback range, so they are not exported. Move them in, or widen the range."), Outside), FirstFrame);
+		}
+	}
+	{
+		int32 Outside = 0;
+		int32 FirstFrame = INDEX_NONE;
+		for (const UMovieSceneSection* Section : MovieScene->GetAllSections())
+		{
+			const UMovieSceneControlRigParameterSection* RigSection = Cast<UMovieSceneControlRigParameterSection>(Section);
+			if (!RigSection)
+			{
+				continue;
+			}
+			for (const FMovieSceneFloatChannel* Channel : RigSection->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>())
+			{
+				for (const FFrameNumber& Time : Channel->GetTimes())
+				{
+					if (Time < Start || Time > End)
+					{
+						++Outside;
+						FirstFrame = FirstFrame == INDEX_NONE ? ToFrame(Time) : FMath::Min(FirstFrame, ToFrame(Time));
+					}
+				}
+			}
+		}
+		if (Outside > 0)
+		{
+			AnimBenchChecks::Add(Results, Label, TEXT("KeysOutsideRange"), FString::Printf(
+				TEXT("%d rig keys are outside the playback range (%d to %d), so they are not exported. Widen the range (Details > Playback > Fit to Keys) or delete them."),
+				Outside, ToFrame(Start), ToFrame(End)), FirstFrame);
+		}
+	}
+
+	// Stretched bones: location keys on a bone's FK control move the bone along (or away from) its parent, changing its length. The
+	// control's bone is its name without the rig's suffix (Basic FK rig "_CONTROL", Create Control Rig "_ctrl", CR_Mannequin_Body "_fk_ctrl").
+	{
+		const UAnimBenchSettings* Thresholds = GetDefault<UAnimBenchSettings>();
+		const FReferenceSkeleton& RefSkeleton = Skeleton->GetReferenceSkeleton();
+		struct FStretch { FName Bone; double Percent; FFrameNumber At; };
+		TArray<FStretch> Stretched;
+		for (UMovieSceneSection* Section : MovieScene->GetAllSections())
+		{
+			UMovieSceneControlRigParameterSection* RigSection = Cast<UMovieSceneControlRigParameterSection>(Section);
+			if (!RigSection)
+			{
+				continue;
+			}
+			for (const FTransformParameterNameAndCurves& Curves : RigSection->GetTransformParameterNamesAndCurves())
+			{
+				FString BoneName = Curves.ParameterName.ToString();
+				for (const TCHAR* Suffix : { TEXT("_fk_ctrl"), TEXT("_CONTROL"), TEXT("_ctrl") })
+				{
+					if (BoneName.RemoveFromEnd(Suffix))
+					{
+						break;
+					}
+				}
+				const int32 Index = RefSkeleton.FindBoneIndex(FName(*BoneName));
+				const int32 Parent = Index > 0 ? RefSkeleton.GetParentIndex(Index) : INDEX_NONE;
+				if (Index <= 0 || Parent <= 0 || Thresholds->IsHelperBone(FName(*BoneName)))
+				{
+					continue;
+				}
+				const double RefLength = RefSkeleton.GetRefBonePose()[Index].GetLocation().Size();
+				if (RefLength < 0.5)
+				{
+					continue;
+				}
+				double SquaredSum = 0.0;
+				FFrameNumber At;
+				double Largest = 0.0;
+				for (const FMovieSceneFloatChannel& Axis : Curves.Translation)
+				{
+					double AxisMax = 0.0;
+					const TArrayView<const FFrameNumber> Times = Axis.GetTimes();
+					const TArrayView<const FMovieSceneFloatValue> Values = Axis.GetValues();
+					for (int32 Key = 0; Key < Values.Num(); ++Key)
+					{
+						if (FMath::Abs(Values[Key].Value) > AxisMax)
+						{
+							AxisMax = FMath::Abs(Values[Key].Value);
+							if (AxisMax > Largest)
+							{
+								Largest = AxisMax;
+								At = Times[Key];
+							}
+						}
+					}
+					SquaredSum += AxisMax * AxisMax;
+				}
+				const double Percent = FMath::Sqrt(SquaredSum) / RefLength * 100.0;
+				if (Percent > Thresholds->StretchedBonePercent)
+				{
+					Stretched.Add({ FName(*BoneName), Percent, At });
+				}
+			}
+		}
+		if (!Stretched.IsEmpty())
+		{
+			Stretched.Sort([](const FStretch& A, const FStretch& B) { return A.Percent > B.Percent; });
+			TArray<FString> Parts;
+			for (int32 Index = 0; Index < FMath::Min(Stretched.Num(), 5); ++Index)
+			{
+				Parts.Add(FString::Printf(TEXT("%s %.0f%%"), *Stretched[Index].Bone.ToString(), Stretched[Index].Percent));
+			}
+			AnimBenchChecks::Add(Results, Label, TEXT("StretchedBones"), FString::Printf(
+				TEXT("%d bone(s) have location keys on their FK control that stretch them (by this much of their length): %s%s. Usually a slip with the move tool; key the control's location back to 0."),
+				Stretched.Num(), *FString::Join(Parts, TEXT(", ")), Stretched.Num() > 5 ? TEXT(", ...") : TEXT("")), ToFrame(Stretched[0].At));
+		}
+	}
+
+	// The motion itself, on the animation baked in memory the way Export bakes it.
+	if (Settings.AdditiveAnimType == AAT_None)
+	{
+		FText Error;
+		if (const UAnimSequence* Baked = BakeToTransientAnimation(Error))
+		{
+			FAnimBenchMotionSettings Motion;
+			Motion.bLoop = Settings.bLoop;
+			Motion.bEnableRootMotion = Settings.bEnableRootMotion;
+			Motion.bForceRootLock = Settings.bForceRootLock;
+			Motion.bHasSyncMarkers = !SyncMarkers.IsEmpty();
+			Motion.FrameOffset = ToFrame(Start);
+			Motion.bCheckStretch = false; // the rig's keys were checked above; the animation underneath is not the animator's doing
+			AnimBenchChecks::CheckMotion(*Baked, Label, Motion, Results);
+		}
+	}
+
+	AnimBenchChecks::Sort(Results);
+	return Results;
+}
+
+bool FAnimBenchToolkit::ConfirmExportChecks()
+{
+	const TArray<FAnimBenchCheckResult> Results = CheckExport();
+	for (const FAnimBenchCheckResult& Result : Results)
+	{
+		UE_LOG(LogAnimBench, Log, TEXT("Export check: %s"), *AnimBenchChecks::ToLine(Result));
+	}
+	if (Results.IsEmpty())
+	{
+		return true;
+	}
+
+	const TWeakPtr<FAnimBenchToolkit> WeakThis = StaticCastSharedRef<FAnimBenchToolkit>(AsShared());
+	const auto GoToFrame = [WeakThis](const FAnimBenchCheckResult& Result)
+	{
+		if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakThis.Pin(); Pinned && Result.Frame >= 0)
+		{
+			Pinned->SetCurrentFrame(Result.Frame);
+		}
+	};
+	if (AnimBenchChecks::HasErrors(Results))
+	{
+		AnimBenchDialogs::ShowCheckResults(LOCTEXT("ExportStoppedTitle", "Export stopped"),
+			LOCTEXT("ExportStoppedIntro", "Nothing was exported: fix the errors below, then export again. Double-click a line to go to its frame. (Project Settings > AnimBench > Export Checks sets what counts as an error.)"),
+			Results, FText::GetEmpty(), GoToFrame);
+		return false;
+	}
+	return AnimBenchDialogs::ShowCheckResults(LOCTEXT("ExportWarningsTitle", "Export: check these first"),
+		LOCTEXT("ExportWarningsIntro", "These are probably mistakes, but may be what you meant. Double-click a line to go to its frame."),
+		Results, LOCTEXT("ExportAnyway", "Export Anyway"), GoToFrame);
+}
+
+void FAnimBenchToolkit::CheckWithoutExporting()
+{
+	const TArray<FAnimBenchCheckResult> Results = CheckExport();
+	if (Results.IsEmpty())
+	{
+		AnimBenchToolkitPrivate::ShowToast(LOCTEXT("CheckClean", "No problems found: the animation is ready to export."), true);
+		return;
+	}
+	const TWeakPtr<FAnimBenchToolkit> WeakThis = StaticCastSharedRef<FAnimBenchToolkit>(AsShared());
+	AnimBenchDialogs::ShowCheckResults(
+		FText::Format(LOCTEXT("CheckTitle", "{0}: {1} problem(s)"), FText::FromString(Sequence->GetName()), Results.Num()),
+		AnimBenchChecks::HasErrors(Results)
+			? LOCTEXT("CheckIntroErrors", "Export would stop on the errors and ask about the warnings. Double-click a line to go to its frame.")
+			: LOCTEXT("CheckIntroWarnings", "Export would ask about these warnings. Double-click a line to go to its frame."),
+		Results, FText::GetEmpty(), [WeakThis](const FAnimBenchCheckResult& Result)
+		{
+			if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakThis.Pin(); Pinned && Result.Frame >= 0)
+			{
+				Pinned->SetCurrentFrame(Result.Frame);
+			}
+		});
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakeExportMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, GetToolkitCommands());
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("CheckWithoutExporting", "Check Without Exporting"),
+		LOCTEXT("CheckWithoutExportingTooltip", "Runs the checks Export runs first (wrong skeleton, montage slot, missing notify classes, loop seam, root motion, keys outside the range...) and lists what they find."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Check"),
+		FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::CheckWithoutExporting)));
+	return MenuBuilder.MakeWidget();
+}
+
 void FAnimBenchToolkit::Export()
 {
 	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
@@ -1958,6 +2272,11 @@ void FAnimBenchToolkit::Export()
 	if (!Mesh || !Mesh->GetSkeleton())
 	{
 		AnimBenchToolkitPrivate::ShowToast(LOCTEXT("ExportNoMesh", "There is no character to export. Set a Preview Mesh first."), false);
+		return;
+	}
+
+	if (GetDefault<UAnimBenchSettings>()->bCheckBeforeExport && !ConfirmExportChecks())
+	{
 		return;
 	}
 
@@ -2067,6 +2386,13 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("Export", "Export"),
 				LOCTEXT("ExportTooltip", "Bake the animation (the layered rig and any animation under it) into an Animation Sequence asset. Choosing an existing asset replaces its contents."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"));
+			ToolbarBuilder.AddComboButton(
+				FUIAction(),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeExportMenu),
+				FText::GetEmpty(),
+				LOCTEXT("ExportMenuTooltip", "Check Without Exporting: the checks Export runs first."),
+				FSlateIcon(),
+				/*bInSimpleComboBox*/ true);
 
 			ToolbarBuilder.AddSeparator();
 			ToolbarBuilder.AddComboButton(
