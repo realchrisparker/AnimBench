@@ -1,0 +1,61 @@
+// AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "ControlRigAssetReference.h"
+
+class USkeletalMesh;
+class USkeleton;
+
+/** What Create Control Rig made. */
+struct FAnimBenchRigBuildReport
+{
+	/** FK controls, one per bone that is not a helper bone. */
+	int32 NumFKControls = 0;
+	/** The arms and legs that got IK, for example "arm_l (upperarm_l > lowerarm_l > hand_l)". */
+	TArray<FString> IKLimbs;
+	/** True when an existing rig was rebuilt in place. */
+	bool bReplaced = false;
+
+	/** One line for a notification, for example "CR_Mannequin: 62 FK controls, IK on arm_l, arm_r, leg_l, leg_r." */
+	ANIMBENCHAUTHORING_API FText Describe(const UObject* Rig) const;
+};
+
+/**
+ * Create Control Rig (issue #40): builds a Control Rig asset for a skeleton that has none, made to be used as AnimBench's layer.
+ *
+ * The rig has:
+ * - an FK control per bone the mesh skins, except helper bones (Project Settings > AnimBench > Helper Bone Patterns, and bones the mesh
+ *   does not skin, when they have only helper bones below them);
+ * - IK for each arm and leg it finds (a hand or foot control, a pole control for the elbow or knee, and an IK switch, on for legs);
+ * - a Forward Solve (the controls drive the bones) and a Backwards Solve (the bones drive the controls), so it can sit as a layer over an
+ *   animation and reproduce it exactly while it has no keys.
+ *
+ * Only Epic's own Control Rig nodes are used, so the rig works without AnimBench.
+ */
+namespace AnimBenchRigBuilder
+{
+	/** The asset class made: Epic's Control Rig asset, or a Control Rig Blueprint when the project has RigVM.BlueprintIndependentAssets off. */
+	ANIMBENCHAUTHORING_API UClass* GetRigAssetClass();
+
+	/** Where a new rig goes by default: CR_<skeleton name without SK_> in the skeleton's folder, as an object path. */
+	ANIMBENCHAUTHORING_API FString GetDefaultRigObjectPath(const USkeleton& Skeleton);
+
+	/** Asks where to save the rig (the dialog warns before an existing asset is replaced). Empty when cancelled. */
+	ANIMBENCHAUTHORING_API FString AskForRigObjectPath(const USkeleton& Skeleton);
+
+	/** A mesh to build a skeleton's rig from: its preview mesh, else the first skeletal mesh using it. Null when there is none. */
+	ANIMBENCHAUTHORING_API USkeletalMesh* FindMeshForSkeleton(USkeleton* Skeleton);
+
+	/**
+	 * Builds a Control Rig for Mesh at ObjectPath (for example /Game/Characters/CR_Mannequin.CR_Mannequin). An existing Control Rig there is
+	 * rebuilt in place (its controls and main graph are replaced; references to it stay valid); any other asset there is an error. The rig
+	 * is created, compiled and marked to be saved, not saved. Returns the rig asset (UControlRigRuntimeAsset or UControlRigBlueprint), or
+	 * null with OutError. Shows a progress bar.
+	 */
+	ANIMBENCHAUTHORING_API UObject* CreateControlRig(USkeletalMesh& Mesh, const FString& ObjectPath, FAnimBenchRigBuildReport& OutReport, FText& OutError);
+
+	/** The reference AnimBench stores for a rig asset made by CreateControlRig. */
+	ANIMBENCHAUTHORING_API FControlRigAssetSoftReference MakeRigReference(UObject* RigAsset);
+}

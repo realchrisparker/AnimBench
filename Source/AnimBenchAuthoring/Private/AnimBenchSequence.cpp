@@ -10,6 +10,7 @@
 #include "Channels/MovieSceneChannel.h"
 #include "Channels/MovieSceneChannelProxy.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/Actor.h"
 #include "MovieScene.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
@@ -58,6 +59,32 @@ void UAnimBenchSequence::PostLoad()
 		}
 		ControlRigClass_DEPRECATED.Reset();
 	}
+}
+
+TArray<FString> UAnimBenchSequence::GetAttachPointOptions() const
+{
+	TArray<FString> Options;
+	USkeletalMesh* Mesh = PreviewMesh.LoadSynchronous();
+	if (!Mesh)
+	{
+		return Options;
+	}
+
+	// Sockets first (the mesh's own, then the skeleton's), since props usually go on one; then every bone.
+	for (int32 Index = 0; Index < Mesh->NumSockets(); ++Index)
+	{
+		if (const USkeletalMeshSocket* Socket = Mesh->GetSocketByIndex(Index))
+		{
+			Options.AddUnique(Socket->SocketName.ToString());
+		}
+	}
+
+	const FReferenceSkeleton& RefSkeleton = Mesh->GetRefSkeleton();
+	for (int32 Index = 0; Index < RefSkeleton.GetNum(); ++Index)
+	{
+		Options.AddUnique(RefSkeleton.GetBoneName(Index).ToString());
+	}
+	return Options;
 }
 
 TArray<FString> UAnimBenchSequence::GetMontageSlotOptions() const

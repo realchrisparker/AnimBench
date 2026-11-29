@@ -93,4 +93,18 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Blend Space")
 	static bool ClearBlendSpaceSamples(UBlendSpace* BlendSpace);
+
+	/**
+	 * Builds a 2D locomotion Blend Space (Direction by Speed) from a set of clips, the same as Content Browser > AnimBench > Create
+	 * Locomotion Blend Space. Each clip that travels is measured (root motion, or the planted feet for in-place clips) and placed at its
+	 * own direction (rounded to DirectionStep; a backward clip goes on both -180 and 180) and speed. The first clip slower than MinSpeed
+	 * becomes the idle at the centre; other slow clips are left out. Direction runs -180 to 180 (wrapped), Speed from 0 to the fastest
+	 * clip rounded up to 100. Clips on another skeleton than the first one are left out. Logs each clip's place.
+	 *
+	 * @return The new blend space (not saved), or None when no clip travels or the path is taken.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Blend Space")
+	static UBlendSpace* CreateLocomotionBlendSpace(const TArray<UAnimSequence*>& Clips, const FString& PackagePath, const FString& AssetName,
+		float DirectionStep = 45.f, float MinSpeed = 10.f, FName LeftFootBone = TEXT("foot_l"), FName RightFootBone = TEXT("foot_r"),
+		float MeshForwardYaw = 90.f);
 };

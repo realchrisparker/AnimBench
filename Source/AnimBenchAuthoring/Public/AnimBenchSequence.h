@@ -126,6 +126,39 @@ struct ANIMBENCHAUTHORING_API FAnimBenchPreviewCamera
 };
 
 /**
+ * A mesh shown attached to the character in the AnimBench viewport, such as a weapon in the hand or a shield on the arm. Only for the
+ * view: it is not keyed, not exported, and the skeleton and mesh are not changed.
+ */
+USTRUCT(BlueprintType)
+struct ANIMBENCHAUTHORING_API FAnimBenchPreviewAttachment
+{
+	GENERATED_BODY()
+
+	/** The static or skeletal mesh to show. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attachment", meta = (AllowedClasses = "/Script/Engine.StaticMesh,/Script/Engine.SkeletalMesh"))
+	TSoftObjectPtr<UObject> Mesh;
+
+	/** The socket or bone it is attached to. Sockets are made and placed in the Skeleton editor (Edit Sockets...). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attachment", meta = (GetOptions = "GetAttachPointOptions"))
+	FName AttachTo;
+
+	/** Offset from the socket or bone, in its space (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attachment")
+	FVector Location = FVector::ZeroVector;
+
+	/** Rotation from the socket or bone, in its space. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attachment")
+	FRotator Rotation = FRotator::ZeroRotator;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attachment")
+	FVector Scale = FVector::OneVector;
+
+	/** Untick to hide it without removing it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attachment")
+	bool bVisible = true;
+};
+
+/**
  * The AnimBench authoring asset.
  *
  * A movie scene sequence that is not tied to any level. It owns its UMovieScene, so keys, layers and Control Rig channels are
@@ -160,6 +193,24 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, Category = "Character")
 	bool bShowHelperControls = false;
+
+	/**
+	 * Meshes shown attached to the character in the viewport: a weapon in the hand, a shield on the arm. Only for the view: they are not
+	 * exported, and the skeleton and mesh are not changed.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Preview Attachments", meta = (TitleProperty = "AttachTo"))
+	TArray<FAnimBenchPreviewAttachment> PreviewAttachments;
+
+	/**
+	 * Also show the preview assets attached in Epic's Skeleton editor (right-click a bone or socket > Add Preview Asset), on the skeleton
+	 * or on the mesh.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Preview Attachments")
+	bool bShowSkeletonPreviewAssets = true;
+
+	/** The Preview Mesh's sockets, then its bones, for the Attach To picker. */
+	UFUNCTION()
+	TArray<FString> GetAttachPointOptions() const;
 
 	/** What Export writes besides the motion: root motion, loop, additive, curves, and an optional Montage. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Export", meta = (ShowOnlyInnerProperties))

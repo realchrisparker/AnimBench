@@ -42,7 +42,11 @@ public class AnimBenchAuthoring : ModuleRules
 			"AnimationCore",
 			"AnimationBlueprintLibrary",
 			"ClassViewer",
+			"MainFrame",
+			"ApplicationCore",
 			"ControlRigEditor",
+			"ControlRigDeveloper", // Create Control Rig: building a rig's hierarchy and graph
+			"RigVMDeveloper",
 			"CurveEditor",
 			"TweeningUtils",
 			"TweeningUtilsEditor", // Epic's tween slider and blend functions

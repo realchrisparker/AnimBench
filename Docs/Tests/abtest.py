@@ -50,6 +50,30 @@ def undo():
     unreal.SystemLibrary.execute_console_command(None, "TRANSACTION UNDO")
 
 
+def run_steps(steps, delay=0.6):
+    """Runs each function in steps on a later editor tick, delay seconds apart (an AnimBench tab needs ticks to build its character)."""
+    state = {"t": 0.0, "i": 0, "handle": None}
+
+    def tick(dt):
+        state["t"] += dt
+        if state["t"] < delay:
+            return
+        state["t"] = 0.0
+        if state["i"] >= len(steps):
+            unreal.unregister_slate_post_tick_callback(state["handle"])
+            return
+        step = steps[state["i"]]
+        state["i"] += 1
+        try:
+            step()
+        except Exception as error:  # report and stop rather than leave a callback running
+            import traceback
+            unreal.log_error("[AnimBench test] step %s failed: %s\n%s" % (getattr(step, "__name__", "?"), error, traceback.format_exc()))
+            unreal.unregister_slate_post_tick_callback(state["handle"])
+
+    state["handle"] = unreal.register_slate_post_tick_callback(tick)
+
+
 def dirty_outside(folder):
     """Changed (unsaved) packages outside the test folder: should always be empty."""
     return [p.get_path_name() for p in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages() if not p.get_path_name().startswith(folder)]

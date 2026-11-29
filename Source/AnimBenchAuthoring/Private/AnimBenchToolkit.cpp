@@ -2,6 +2,7 @@
 
 #include "AnimBenchToolkit.h"
 
+#include "AnimBenchControlRigBuilder.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchPreviewCharacter.h"
 #include "AnimBenchPreviewScene.h"
@@ -13,6 +14,12 @@
 #include "AnimBenchTween.h"
 #include "AnimBenchFKPose.h"
 #include "AnimBenchEditorLibrary.h"
+#include "AnimBenchEditorDialogs.h"
+#include "AnimBenchFootAnalysis.h"
+#include "AnimBenchPreviewAttachments.h"
+#include "ClassViewerFilter.h"
+#include "Subsystems/AssetEditorSubsystem.h"
+#include "ClassViewerModule.h"
 #include "SAnimBenchPoseLibrary.h"
 #include "ObjectTools.h"
 #include "ImageUtils.h"
@@ -288,6 +295,7 @@ FAnimBenchToolkit::~FAnimBenchToolkit()
 {
 	Tween.Reset();
 	ViewAids.Reset();
+	PreviewAttachments.Reset();
 }
 
 void FAnimBenchToolkit::AddReferencedObjects(FReferenceCollector& Collector)
@@ -380,6 +388,7 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 
 	// Onion skin and trajectories, drawn by the viewport.
 	ViewAids = MakeUnique<FAnimBenchViewAids>(*this);
+	PreviewAttachments = MakeUnique<FAnimBenchPreviewAttachments>(*this);
 	if (ViewportWidget.IsValid())
 	{
 		ViewportWidget->GetAnimBenchViewportClient()->ExtraDraw = [this](const FSceneView* View, FPrimitiveDrawInterface* PDI)
@@ -1104,6 +1113,43 @@ bool FAnimBenchToolkit::ChangeControlRig(const FControlRigAssetSoftReference& Ne
 	return true;
 }
 
+UObject* FAnimBenchToolkit::CreateControlRigForCharacter()
+{
+	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	if (!Mesh || !Mesh->GetSkeleton())
+	{
+		AnimBenchDialogs::Notify(LOCTEXT("CreateRigNoMesh", "Set a Preview Mesh first: the Control Rig is made for its skeleton."), false);
+		return nullptr;
+	}
+
+	const FString ObjectPath = AnimBenchRigBuilder::AskForRigObjectPath(*Mesh->GetSkeleton());
+	if (ObjectPath.IsEmpty())
+	{
+		return nullptr; // cancelled
+	}
+
+	// Rebuilding the rig this sequence already uses: the track picks up the new controls when the rig compiles, keeping keys on controls
+	// whose names did not change.
+	FAnimBenchRigBuildReport Report;
+	FText Error;
+	UObject* Rig = AnimBenchRigBuilder::CreateControlRig(*Mesh, ObjectPath, Report, Error);
+	if (!Rig)
+	{
+		AnimBenchDialogs::Notify(Error, false);
+		return nullptr;
+	}
+
+	const FControlRigAssetSoftReference Reference = AnimBenchRigBuilder::MakeRigReference(Rig);
+	const bool bAlreadyUsed = HasRigTrack() && Reference == GetCurrentRig();
+	const bool bUsed = bAlreadyUsed || ChangeControlRig(Reference, /*bInteractive*/ true);
+	AnimBenchDialogs::Notify(bUsed
+		? FText::Format(LOCTEXT("CreateRigDone", "{0} The character now uses it. Save it with File > Save All."), Report.Describe(Rig))
+		: FText::Format(LOCTEXT("CreateRigNotUsed", "{0} The character still uses its old rig; pick the new one in Details > Control Rig. Save it with File > Save All."), Report.Describe(Rig)),
+		true);
+	return Rig;
+}
+
 //------------------------------------------------------------------------------------------------
 // Undo
 //------------------------------------------------------------------------------------------------
@@ -1452,6 +1498,45 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 		return false;
 	}
 
+	if (!BakeInto(*Target, OutError))
+	{
+		return false;
+	}
+
+	ApplyExportSettings(*Target);
+	WriteNotifiesAndSyncMarkers(*Target);
+	Target->MarkPackageDirty();
+
+	if (Settings.bExportMontage)
+	{
+		FText Warning;
+		UAnimMontage* Montage = ExportMontage(*Target, Mesh, Warning);
+		if (OutMontage)
+		{
+			*OutMontage = Montage;
+		}
+		if (!Warning.IsEmpty())
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s"), *Warning.ToString());
+			if (OutWarning)
+			{
+				*OutWarning = Warning;
+			}
+		}
+	}
+	return true;
+}
+
+bool FAnimBenchToolkit::BakeInto(UAnimSequence& Target, FText& OutError)
+{
+	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	if (!Sequencer.IsValid() || !MeshComponent || !MeshComponent->GetSkeletalMeshAsset())
+	{
+		OutError = LOCTEXT("ExportNoCharacter", "There is no character to export. Set a Preview Mesh first.");
+		return false;
+	}
+
 	// Sequencer may not have noticed edits that were made outside its UI, so rebuild before baking.
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
 	const FFrameTime SavedTime = Sequencer->GetGlobalTime().Time;
@@ -1479,7 +1564,7 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 		{
 			const UMovieSceneSkeletalAnimationSection* AnimClip = Cast<UMovieSceneSkeletalAnimationSection>(Clip);
 			UAnimSequence* Animation = AnimClip ? Cast<UAnimSequence>(AnimClip->Params.Animation) : nullptr;
-			if (Animation && Animation != Target && Animation->bForceRootLock && !UnlockedClips.Contains(Animation))
+			if (Animation && Animation != &Target && Animation->bForceRootLock && !UnlockedClips.Contains(Animation))
 			{
 				Animation->bForceRootLock = false;
 				UnlockedClips.Add(Animation);
@@ -1488,7 +1573,7 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 	}
 
 	Sequencer->ForceEvaluate();
-	const bool bSuccess = MovieSceneToolHelpers::ExportToAnimSequence(Target, Options, Params, MeshComponent);
+	const bool bSuccess = MovieSceneToolHelpers::ExportToAnimSequence(&Target, Options, Params, MeshComponent);
 
 	for (UAnimSequence* Animation : UnlockedClips)
 	{
@@ -1508,29 +1593,28 @@ bool FAnimBenchToolkit::ExportToAnimSequence(UAnimSequence* Target, FText& OutEr
 		OutError = LOCTEXT("ExportFailed", "The export did not produce any animation data. See the Output Log for details.");
 		return false;
 	}
-
-	ApplyExportSettings(*Target);
-	WriteNotifiesAndSyncMarkers(*Target);
-	Target->MarkPackageDirty();
-
-	if (Settings.bExportMontage)
-	{
-		FText Warning;
-		UAnimMontage* Montage = ExportMontage(*Target, Mesh, Warning);
-		if (OutMontage)
-		{
-			*OutMontage = Montage;
-		}
-		if (!Warning.IsEmpty())
-		{
-			UE_LOG(LogAnimBench, Warning, TEXT("%s"), *Warning.ToString());
-			if (OutWarning)
-			{
-				*OutWarning = Warning;
-			}
-		}
-	}
 	return true;
+}
+
+UAnimSequence* FAnimBenchToolkit::BakeToTransientAnimation(FText& OutError)
+{
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	if (!Mesh || !Mesh->GetSkeleton())
+	{
+		OutError = LOCTEXT("ExportNoCharacter", "There is no character to export. Set a Preview Mesh first.");
+		return nullptr;
+	}
+
+	// An animation in memory only: never saved, gone at the next garbage collection.
+	UAnimSequence* Animation = NewObject<UAnimSequence>(GetTransientPackage(), NAME_None, RF_Transient);
+	Animation->SetSkeleton(Mesh->GetSkeleton());
+	Animation->SetPreviewMesh(Mesh, /*bMarkAsDirty*/ false);
+	if (!BakeInto(*Animation, OutError))
+	{
+		return nullptr;
+	}
+	return Animation;
 }
 
 void FAnimBenchToolkit::ApplyExportSettings(UAnimSequence& Target)
@@ -1975,7 +2059,7 @@ void FAnimBenchToolkit::ExtendToolbar()
 		GetToolkitCommands(),
 		FToolBarExtensionDelegate::CreateLambda([this](FToolBarBuilder& ToolbarBuilder)
 		{
-			// Grouped by kind, a separator between groups: output | source animation | posing and keying | in-betweens | view.
+			// Grouped by kind, a separator between groups: output | source animation | timing | posing and keying | in-betweens | view.
 			// (The Asset section before this one already ends with a separator.)
 			ToolbarBuilder.AddToolBarButton(
 				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::Export)),
@@ -1991,6 +2075,14 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("BaseAnimation", "Base Animation"),
 				LOCTEXT("BaseAnimationTooltip", "Pick an animation to build on. It goes under the Control Rig at frame 0, replacing the animation clips that are there, and the playback range is set to its length."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.AnimSequence"));
+
+			ToolbarBuilder.AddSeparator();
+			ToolbarBuilder.AddComboButton(
+				FUIAction(),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeTimingMenu),
+				LOCTEXT("TimingMenu", "Timing"),
+				LOCTEXT("TimingMenuTooltip", "Foot sync markers, footstep notifies and move speed for this animation."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "AnimNotifyEditor.AnimSyncMarker"));
 
 			ToolbarBuilder.AddSeparator();
 			ToolbarBuilder.AddToolBarButton(
@@ -2037,6 +2129,381 @@ void FAnimBenchToolkit::ExtendToolbar()
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Persona.ToggleReferencePose"));
 		}));
 	AddToolbarExtender(Extender);
+}
+
+//------------------------------------------------------------------------------------------------
+// Timing menu: foot tools on the animation being made
+//------------------------------------------------------------------------------------------------
+
+namespace AnimBenchTimingPrivate
+{
+	const FName LeftFootMarker(TEXT("LeftFootDown"));
+	const FName RightFootMarker(TEXT("RightFootDown"));
+
+	/** The first row of Track where Range does not overlap another section. */
+	int32 FreeRow(const UMovieSceneTrack& Track, const TRange<FFrameNumber>& Range)
+	{
+		int32 Row = 0;
+		while (Track.GetAllSections().ContainsByPredicate([Row, &Range](const UMovieSceneSection* Existing)
+		{
+			return Existing->GetRowIndex() == Row && Existing->GetRange().Overlaps(Range);
+		}))
+		{
+			++Row;
+		}
+		return Row;
+	}
+
+	/** Anim notify classes that can be placed (not abstract or deprecated), for the footstep notify picker. */
+	class FNotifyClassFilter : public IClassViewerFilter
+	{
+	public:
+		virtual bool IsClassAllowed(const FClassViewerInitializationOptions& InInitOptions, const UClass* InClass, TSharedRef<FClassViewerFilterFuncs> InFilterFuncs) override
+		{
+			return InClass && InClass->IsChildOf(UAnimNotify::StaticClass()) && !InClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists);
+		}
+
+		virtual bool IsUnloadedClassAllowed(const FClassViewerInitializationOptions& InInitOptions, const TSharedRef<const IUnloadedBlueprintData> InUnloadedClassData,
+			TSharedRef<FClassViewerFilterFuncs> InFilterFuncs) override
+		{
+			return InUnloadedClassData->IsChildOf(UAnimNotify::StaticClass()) && !InUnloadedClassData->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated);
+		}
+	};
+}
+
+bool FAnimBenchToolkit::ResolveFootBones(const FName LeftFoot, const FName RightFoot, const bool bAsk, FAnimBenchFootBones& OutBones) const
+{
+	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	const USkeleton* Skeleton = MeshComponent && MeshComponent->GetSkeletalMeshAsset() ? MeshComponent->GetSkeletalMeshAsset()->GetSkeleton() : nullptr;
+	if (!Skeleton)
+	{
+		return false;
+	}
+
+	if (!LeftFoot.IsNone() && !RightFoot.IsNone())
+	{
+		AnimBenchDialogs::GetFootBones(Skeleton, OutBones, /*bAsk*/ false); // for the facing, when the settings have one
+		OutBones.LeftFoot = LeftFoot;
+		OutBones.RightFoot = RightFoot;
+		return true;
+	}
+
+	return AnimBenchDialogs::GetFootBones(Skeleton, OutBones, bAsk);
+}
+
+UMovieSceneTrack* FAnimBenchToolkit::FindOrAddCharacterTrack(const TSubclassOf<UMovieSceneTrack> TrackClass)
+{
+	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	if (!MovieScene || !Sequence->CharacterBindingId.IsValid())
+	{
+		return nullptr;
+	}
+
+	if (UMovieSceneTrack* Track = MovieScene->FindTrack(TrackClass, Sequence->CharacterBindingId))
+	{
+		return Track;
+	}
+
+	MovieScene->Modify();
+	UMovieSceneTrack* Track = MovieScene->AddTrack(TrackClass, Sequence->CharacterBindingId);
+	if (Track && Sequencer.IsValid())
+	{
+		Sequencer->OnAddTrack(Track, Sequence->CharacterBindingId);
+	}
+	return Track;
+}
+
+int32 FAnimBenchToolkit::AddFootSyncMarkers(FText& OutMessage, const bool bAsk, const FName LeftFoot, const FName RightFoot)
+{
+	using namespace AnimBenchTimingPrivate;
+
+	FAnimBenchFootBones Bones;
+	if (!ResolveFootBones(LeftFoot, RightFoot, bAsk, Bones))
+	{
+		OutMessage = LOCTEXT("FootNoBones", "Foot sync markers need the character's foot bones: none were picked (Project Settings > AnimBench > Foot Tools).");
+		return -1;
+	}
+
+	FText Error;
+	const UAnimSequence* Baked = BakeToTransientAnimation(Error);
+	if (!Baked)
+	{
+		OutMessage = Error;
+		return -1;
+	}
+
+	FAnimBenchFootAnalysis Analysis;
+	FString AnalysisError;
+	if (!AnimBenchAnalyzeFeet(*Baked, Bones.LeftFoot, Bones.RightFoot, Analysis, AnalysisError))
+	{
+		OutMessage = FText::FromString(AnalysisError);
+		return -1;
+	}
+
+	if (Analysis.LeftPlants.IsEmpty() && Analysis.RightPlants.IsEmpty())
+	{
+		OutMessage = LOCTEXT("FootNoPlants", "No foot plants found: the feet barely move up and down. Foot sync markers are for walks, jogs, runs and strafes.");
+		return 0;
+	}
+
+	UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameNumber Start = MovieScene->GetPlaybackRange().GetLowerBoundValue();
+	const FFrameNumber OneFrame = FMath::Max(FFrameNumber(1), FFrameRate::TransformTime(FFrameTime(1), MovieScene->GetDisplayRate(), TickResolution).FloorToFrame());
+
+	const FScopedTransaction Transaction(LOCTEXT("AddFootSyncMarkers", "Add Foot Sync Markers"));
+	UMovieSceneTrack* Track = FindOrAddCharacterTrack(UAnimBenchSyncMarkerTrack::StaticClass());
+	if (!Track)
+	{
+		OutMessage = LOCTEXT("FootNoCharacter", "There is no character yet. Set a Preview Mesh first.");
+		return -1;
+	}
+
+	Track->Modify();
+	for (UMovieSceneSection* Section : TArray<UMovieSceneSection*>(Track->GetAllSections()))
+	{
+		const UAnimBenchMarkerSection* Marker = Cast<UAnimBenchMarkerSection>(Section);
+		if (Marker && (Marker->MarkerName == LeftFootMarker || Marker->MarkerName == RightFootMarker))
+		{
+			Track->RemoveSection(*Section);
+		}
+	}
+
+	auto AddMarkers = [&](const TArray<float>& Times, const FName Name)
+	{
+		for (const float Time : Times)
+		{
+			const FFrameNumber Frame = Start + TickResolution.AsFrameTime(Time).RoundToFrame();
+			const TRange<FFrameNumber> Range(Frame, Frame + OneFrame);
+			UAnimBenchMarkerSection* Marker = Cast<UAnimBenchMarkerSection>(Track->CreateNewSection());
+			Marker->MarkerName = Name;
+			Marker->SetRange(Range);
+			Marker->SetRowIndex(FreeRow(*Track, Range));
+			Track->AddSection(*Marker);
+		}
+	};
+	AddMarkers(Analysis.LeftPlants, LeftFootMarker);
+	AddMarkers(Analysis.RightPlants, RightFootMarker);
+
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
+	}
+
+	const int32 Count = Analysis.LeftPlants.Num() + Analysis.RightPlants.Num();
+	OutMessage = FText::Format(LOCTEXT("FootMarkersAdded", "Added {0} foot sync markers ({1} LeftFootDown, {2} RightFootDown) on the Sync Markers track."),
+		Count, Analysis.LeftPlants.Num(), Analysis.RightPlants.Num());
+	return Count;
+}
+
+int32 FAnimBenchToolkit::AddFootstepNotifies(const TSubclassOf<UAnimNotify> NotifyClass, FText& OutMessage, const bool bAsk)
+{
+	using namespace AnimBenchTimingPrivate;
+
+	if (!NotifyClass || NotifyClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		OutMessage = LOCTEXT("FootstepNoClass", "Pick a notify class for the footsteps.");
+		return -1;
+	}
+
+	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	if (!MovieScene || !Sequence->CharacterBindingId.IsValid())
+	{
+		OutMessage = LOCTEXT("FootNoCharacter", "There is no character yet. Set a Preview Mesh first.");
+		return -1;
+	}
+
+	auto FindMarkerFrames = [this, MovieScene]()
+	{
+		TArray<FFrameNumber> Frames;
+		if (const UMovieSceneTrack* Track = MovieScene->FindTrack(UAnimBenchSyncMarkerTrack::StaticClass(), Sequence->CharacterBindingId))
+		{
+			for (const UMovieSceneSection* Section : Track->GetAllSections())
+			{
+				const UAnimBenchMarkerSection* Marker = Cast<UAnimBenchMarkerSection>(Section);
+				if (Marker && (Marker->MarkerName == LeftFootMarker || Marker->MarkerName == RightFootMarker))
+				{
+					Frames.Add(Marker->GetInclusiveStartFrame());
+				}
+			}
+		}
+		Frames.Sort();
+		return Frames;
+	};
+
+	// One undo step, including the foot markers when they have to be added first.
+	const FScopedTransaction Transaction(LOCTEXT("AddFootstepNotifies", "Add Footstep Notifies"));
+	TArray<FFrameNumber> Frames = FindMarkerFrames();
+	if (Frames.IsEmpty())
+	{
+		FText MarkerMessage;
+		if (AddFootSyncMarkers(MarkerMessage, bAsk) <= 0)
+		{
+			OutMessage = MarkerMessage;
+			return -1;
+		}
+		Frames = FindMarkerFrames();
+	}
+
+	UMovieSceneTrack* Track = FindOrAddCharacterTrack(UAnimBenchNotifyTrack::StaticClass());
+	if (!Track)
+	{
+		OutMessage = LOCTEXT("FootNoCharacter", "There is no character yet. Set a Preview Mesh first.");
+		return -1;
+	}
+
+	// Footsteps of this class added before are replaced, so running it again does not double them.
+	Track->Modify();
+	for (UMovieSceneSection* Section : TArray<UMovieSceneSection*>(Track->GetAllSections()))
+	{
+		const UAnimBenchNotifySection* Notify = Cast<UAnimBenchNotifySection>(Section);
+		if (Notify && Notify->Notify && Notify->Notify->GetClass() == NotifyClass)
+		{
+			Track->RemoveSection(*Section);
+		}
+	}
+
+	const FFrameNumber OneFrame = FMath::Max(FFrameNumber(1), FFrameRate::TransformTime(FFrameTime(1), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).FloorToFrame());
+	for (const FFrameNumber Frame : Frames)
+	{
+		const TRange<FFrameNumber> Range(Frame, Frame + OneFrame);
+		UAnimBenchNotifySection* Section = Cast<UAnimBenchNotifySection>(Track->CreateNewSection());
+		Section->Notify = NewObject<UAnimNotify>(Section, NotifyClass, NAME_None, RF_Transactional);
+		Section->SetRange(Range);
+		Section->SetRowIndex(FreeRow(*Track, Range));
+		Track->AddSection(*Section);
+	}
+
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
+	}
+
+	OutMessage = FText::Format(LOCTEXT("FootstepsAdded", "Added {0} {1} notifies on the Notifies track, one at each foot sync marker."), Frames.Num(),
+		NotifyClass->GetDisplayNameText());
+	return Frames.Num();
+}
+
+bool FAnimBenchToolkit::MeasureMoveSpeed(FVector2D& OutVelocity, float& OutSpeed, float& OutDirection, FText& OutMessage, const bool bAsk)
+{
+	OutVelocity = FVector2D::ZeroVector;
+	OutSpeed = 0.f;
+	OutDirection = 0.f;
+
+	FAnimBenchFootBones Bones;
+	if (!ResolveFootBones(NAME_None, NAME_None, bAsk, Bones))
+	{
+		OutMessage = LOCTEXT("SpeedNoBones", "Measuring the speed needs the character's foot bones: none were picked (Project Settings > AnimBench > Foot Tools).");
+		return false;
+	}
+
+	FText Error;
+	const UAnimSequence* Baked = BakeToTransientAnimation(Error);
+	if (!Baked)
+	{
+		OutMessage = Error;
+		return false;
+	}
+
+	FAnimBenchFootAnalysis Analysis;
+	FString AnalysisError;
+	if (!AnimBenchAnalyzeFeet(*Baked, Bones.LeftFoot, Bones.RightFoot, Analysis, AnalysisError))
+	{
+		OutMessage = FText::FromString(AnalysisError);
+		return false;
+	}
+
+	if (!Analysis.bTravels)
+	{
+		OutMessage = LOCTEXT("SpeedNone", "The animation does not travel: the root does not move and the feet do not step.");
+		return false;
+	}
+
+	OutVelocity = Analysis.Velocity;
+	OutSpeed = Analysis.GetSpeed();
+	OutDirection = Analysis.GetDirection(Bones.ForwardYaw);
+	OutMessage = FText::Format(LOCTEXT("SpeedResult", "Travels {0} cm/s, {1} ({2} degrees), measured from {3}."),
+		FText::AsNumber(FMath::RoundToInt32(OutSpeed)), FText::FromString(AnimBenchDescribeDirection(OutDirection)), FText::AsNumber(FMath::RoundToInt32(OutDirection)),
+		Analysis.bFromRoot ? LOCTEXT("SpeedFromRoot", "the root motion") : LOCTEXT("SpeedFromFeet", "the planted feet (in place)"));
+	return true;
+}
+
+TArray<FString> FAnimBenchToolkit::GetShownPreviewAttachments() const
+{
+	return PreviewAttachments ? PreviewAttachments->GetShownNames() : TArray<FString>();
+}
+
+void FAnimBenchToolkit::OpenSkeletonEditor() const
+{
+	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	USkeleton* Skeleton = MeshComponent && MeshComponent->GetSkeletalMeshAsset() ? MeshComponent->GetSkeletalMeshAsset()->GetSkeleton() : nullptr;
+	if (Skeleton && GEditor)
+	{
+		GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Skeleton);
+	}
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakeTimingMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, GetToolkitCommands());
+	MenuBuilder.BeginSection("Feet", LOCTEXT("TimingFeetSection", "Feet (walks, jogs, runs, strafes)"));
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("AddFootSyncMarkers", "Add Foot Sync Markers"),
+		LOCTEXT("AddFootSyncMarkersTooltip", "Finds where the feet plant in the animation (the clips plus your keys) and puts LeftFootDown and RightFootDown markers on the Sync Markers track, replacing the ones added before. They are exported with the animation."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "AnimNotifyEditor.AnimSyncMarker"),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
+		{
+			FText Message;
+			const int32 Count = AddFootSyncMarkers(Message);
+			AnimBenchDialogs::Notify(Message, Count > 0);
+		})));
+
+	MenuBuilder.AddSubMenu(
+		LOCTEXT("AddFootstepNotifies", "Add Footstep Notifies at Markers"),
+		LOCTEXT("AddFootstepNotifiesTooltip", "Pick a notify class (for example your footstep Blueprint): a notify goes on the Notifies track at each foot sync marker. The markers are added first when there are none. Notifies of that class added before are replaced."),
+		FNewMenuDelegate::CreateSPLambda(this, [this](FMenuBuilder& SubMenu)
+		{
+			FClassViewerInitializationOptions Options;
+			Options.Mode = EClassViewerMode::ClassPicker;
+			Options.DisplayMode = EClassViewerDisplayMode::ListView;
+			Options.bShowNoneOption = false;
+			Options.ClassFilters.Add(MakeShared<AnimBenchTimingPrivate::FNotifyClassFilter>());
+			SubMenu.AddWidget(
+				SNew(SBox)
+				.WidthOverride(320)
+				.HeightOverride(360)
+				[
+					FModuleManager::LoadModuleChecked<FClassViewerModule>("ClassViewer").CreateClassViewer(Options,
+						FOnClassPicked::CreateSPLambda(this, [this](UClass* PickedClass)
+						{
+							FSlateApplication::Get().DismissAllMenus();
+							FText Message;
+							const int32 Count = AddFootstepNotifies(PickedClass, Message);
+							AnimBenchDialogs::Notify(Message, Count > 0);
+						}))
+				],
+				FText::GetEmpty(), /*bNoIndent*/ true);
+		}),
+		false,
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "AnimNotifyEditor.AnimNotify"));
+
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("MeasureMoveSpeed", "Measure Move Speed"),
+		LOCTEXT("MeasureMoveSpeedTooltip", "How fast and which way the animation travels: from the root motion when it has some, otherwise from the planted feet. Use it to place the animation on a blend space."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Info"),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
+		{
+			FVector2D Velocity;
+			float Speed = 0.f;
+			float Direction = 0.f;
+			FText Message;
+			const bool bOk = MeasureMoveSpeed(Velocity, Speed, Direction, Message);
+			AnimBenchDialogs::Notify(Message, bOk);
+		})));
+
+	MenuBuilder.EndSection();
+	return MenuBuilder.MakeWidget();
 }
 
 void FAnimBenchToolkit::SetCurrentFrame(int32 Frame)
@@ -3468,6 +3935,7 @@ void FAnimBenchToolkit::OnClose()
 	// The tween slider, the onion skin and the trajectories use Sequencer and the preview scene, so they go first.
 	Tween.Reset();
 	ViewAids.Reset();
+	PreviewAttachments.Reset();
 
 	// Stop Sequencer first: it holds the Control Rig and the character.
 	if (Sequencer.IsValid())

@@ -10,6 +10,24 @@
 
 class UControlRig;
 class USkeletalMesh;
+class USkeleton;
+
+/** A skeleton's foot bones and facing, for the foot tools (foot sync markers, footstep notifies, move speed). */
+USTRUCT()
+struct FAnimBenchFootBones
+{
+	GENERATED_BODY()
+
+	UPROPERTY(Config, EditAnywhere, Category = "Foot Tools")
+	FName LeftFoot = TEXT("foot_l");
+
+	UPROPERTY(Config, EditAnywhere, Category = "Foot Tools")
+	FName RightFoot = TEXT("foot_r");
+
+	/** Which way the character faces in mesh space, in degrees from +X: 90 for the UE5 Mannequin (+Y), 0 for a mesh facing +X. */
+	UPROPERTY(Config, EditAnywhere, Category = "Foot Tools")
+	float ForwardYaw = 90.f;
+};
 
 /** Project-wide AnimBench settings (Project Settings > Plugins > AnimBench). */
 UCLASS(Config = AnimBench, DefaultConfig, meta = (DisplayName = "AnimBench"))
@@ -54,6 +72,13 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Pose Library", meta = (ContentDir))
 	FDirectoryPath PoseLibraryFolder;
+
+	/**
+	 * The foot bones of skeletons whose feet are not foot_l and foot_r, and which way their characters face. The foot tools (Timing menu,
+	 * Content Browser > AnimBench) ask for them the first time they meet such a skeleton and remember the answer here.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Foot Tools")
+	TMap<TSoftObjectPtr<USkeleton>, FAnimBenchFootBones> FootBones;
 
 	/** True when the bone's name matches one of HelperBonePatterns. */
 	bool IsHelperBone(const FName& BoneName) const;

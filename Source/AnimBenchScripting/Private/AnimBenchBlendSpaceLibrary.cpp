@@ -1,6 +1,7 @@
 // AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
 
 #include "AnimBenchBlendSpaceLibrary.h"
+#include "AnimBenchFootAnalysis.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchScriptingUtils.h"
 #include "Animation/AnimSequence.h"
@@ -323,6 +324,111 @@ bool UAnimBenchBlendSpaceLibrary::ClearBlendSpaceSamples(UBlendSpace* BlendSpace
 
 	AnimBenchBlendSpace::Refresh(BlendSpace);
 	return true;
+}
+
+UBlendSpace* UAnimBenchBlendSpaceLibrary::CreateLocomotionBlendSpace(const TArray<UAnimSequence*>& Clips, const FString& PackagePath,
+	const FString& AssetName, const float DirectionStep, const float MinSpeed, const FName LeftFootBone, const FName RightFootBone, const float MeshForwardYaw)
+{
+	const float Step = FMath::Clamp(DirectionStep, 1.f, 180.f);
+	USkeleton* Skeleton = nullptr;
+	UAnimSequence* Idle = nullptr;
+	struct FPlacement
+	{
+		UAnimSequence* Clip;
+		float Direction;
+		float Speed;
+	};
+	TArray<FPlacement> Placed;
+
+	for (UAnimSequence* Clip : Clips)
+	{
+		if (!IsValid(Clip))
+		{
+			continue;
+		}
+
+		if (!Skeleton)
+		{
+			Skeleton = Clip->GetSkeleton();
+		}
+		else if (Clip->GetSkeleton() != Skeleton)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("CreateLocomotionBlendSpace: left out %s: it is on skeleton %s, not %s."), *Clip->GetName(),
+				*GetNameSafe(Clip->GetSkeleton()), *GetNameSafe(Skeleton));
+			continue;
+		}
+
+		FAnimBenchFootAnalysis Analysis;
+		FString Error;
+		if (!AnimBenchAnalyzeFeet(*Clip, LeftFootBone, RightFootBone, Analysis, Error))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("CreateLocomotionBlendSpace: left out %s: %s"), *Clip->GetName(), *Error);
+			continue;
+		}
+
+		if (!Analysis.bTravels || Analysis.GetSpeed() < MinSpeed)
+		{
+			if (!Idle)
+			{
+				Idle = Clip;
+			}
+			else
+			{
+				UE_LOG(LogAnimBench, Warning, TEXT("CreateLocomotionBlendSpace: left out %s: it does not travel, and %s is already the idle."), *Clip->GetName(), *Idle->GetName());
+			}
+			continue;
+		}
+
+		const float Direction = FMath::RoundToFloat(Analysis.GetDirection(MeshForwardYaw) / Step) * Step;
+		const float Speed = FMath::RoundToFloat(Analysis.GetSpeed());
+		if (FMath::IsNearlyEqual(FMath::Abs(Direction), 180.f))
+		{
+			// A backward clip goes on both ends of the wrapped Direction axis, so the blend is the same from either side.
+			Placed.Add({ Clip, -180.f, Speed });
+			Placed.Add({ Clip, 180.f, Speed });
+		}
+		else
+		{
+			Placed.Add({ Clip, Direction, Speed });
+		}
+	}
+
+	if (Placed.IsEmpty())
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CreateLocomotionBlendSpace: none of the clips travels, so there is nothing to place."));
+		return nullptr;
+	}
+
+	UBlendSpace* BlendSpace = CreateBlendSpace(PackagePath, AssetName, Skeleton, /*bOneDimensional*/ false);
+	if (!BlendSpace)
+	{
+		return nullptr;
+	}
+
+	float TopSpeed = 0.f;
+	for (const FPlacement& Placement : Placed)
+	{
+		TopSpeed = FMath::Max(TopSpeed, Placement.Speed);
+	}
+	TopSpeed = FMath::Max(100.f, FMath::CeilToFloat(TopSpeed / 100.f) * 100.f);
+
+	const FScopedTransaction Transaction(LOCTEXT("CreateLocomotion", "Create Locomotion Blend Space"));
+	SetBlendSpaceAxis(BlendSpace, 0, TEXT("Direction"), -180.f, 180.f, FMath::Max(1, FMath::RoundToInt32(360.f / Step)), false, true);
+	SetBlendSpaceAxis(BlendSpace, 1, TEXT("Speed"), 0.f, TopSpeed, 4, false, false);
+	if (Idle)
+	{
+		AddBlendSpaceSample(BlendSpace, Idle, 0.f, 0.f, 1.f);
+		UE_LOG(LogAnimBench, Display, TEXT("CreateLocomotionBlendSpace: %s is the idle (0, 0)."), *Idle->GetName());
+	}
+
+	for (const FPlacement& Placement : Placed)
+	{
+		const int32 Index = AddBlendSpaceSample(BlendSpace, Placement.Clip, Placement.Direction, Placement.Speed, 1.f);
+		UE_LOG(LogAnimBench, Display, TEXT("CreateLocomotionBlendSpace: %s at direction %.0f, speed %.0f%s"), *Placement.Clip->GetName(), Placement.Direction,
+			Placement.Speed, Index >= 0 ? TEXT("") : TEXT(" was refused (see above)"));
+	}
+
+	return BlendSpace;
 }
 
 #undef LOCTEXT_NAMESPACE

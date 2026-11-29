@@ -44,88 +44,107 @@ struct FAnimBenchAnimSequenceSettings
 	}
 
 	/** Write Enable Root Motion. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_EnableRootMotion : 1;
 
 	/** Write Root Motion Root Lock. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_RootMotionRootLock : 1;
 
 	/** Write Force Root Lock. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_ForceRootLock : 1;
 
 	/** Write Loop. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_Loop : 1;
 
 	/** Write Rate Scale. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_RateScale : 1;
 
 	/** Write Additive Anim Type, Ref Pose Type, Ref Pose Seq and Ref Frame Index together. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_Additive : 1;
 
 	/** Write Interpolation. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_Interpolation : 1;
 
 	/** Write Bone Compression Settings. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_BoneCompression : 1;
 
 	/** Write Curve Compression Settings. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (InlineEditConditionToggle))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (InlineEditConditionToggle))
 	uint8 bOverride_CurveCompression : 1;
 
 	/** Whether the sequence moves the character with root motion. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_EnableRootMotion"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_EnableRootMotion"))
 	uint8 bEnableRootMotion : 1;
 
 	/** Lock the root bone even without root motion. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_ForceRootLock"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_ForceRootLock"))
 	uint8 bForceRootLock : 1;
 
 	/** Whether the sequence loops. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_Loop"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_Loop"))
 	uint8 bLoop : 1;
 
 	/** Where the root is locked when root motion is extracted. */
-	UPROPERTY(EditAnywhere, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_RootMotionRootLock"))
+	UPROPERTY(EditAnywhere, Category = "Settings", meta = (EditCondition = "bOverride_RootMotionRootLock"))
 	TEnumAsByte<ERootMotionRootLock::Type> RootMotionRootLock = ERootMotionRootLock::RefPose;
 
 	/** Playback speed multiplier. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_RateScale"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_RateScale"))
 	float RateScale = 1.f;
 
 	/** Additive type, or AAT_None for a full pose. */
-	UPROPERTY(EditAnywhere, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_Additive"))
+	UPROPERTY(EditAnywhere, Category = "Settings", meta = (EditCondition = "bOverride_Additive"))
 	TEnumAsByte<EAdditiveAnimationType> AdditiveAnimType = AAT_None;
 
 	/** What the additive is measured against. */
-	UPROPERTY(EditAnywhere, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_Additive"))
+	UPROPERTY(EditAnywhere, Category = "Settings", meta = (EditCondition = "bOverride_Additive"))
 	TEnumAsByte<EAdditiveBasePoseType> RefPoseType = ABPT_RefPose;
 
 	/** Base pose clip for ABPT_AnimScaled and ABPT_AnimFrame. Must share each sequence's skeleton and must not be additive itself. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_Additive"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_Additive"))
 	TObjectPtr<UAnimSequence> RefPoseSeq = nullptr;
 
 	/** Frame of Ref Pose Seq used as the base for ABPT_AnimFrame. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_Additive"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_Additive"))
 	int32 RefFrameIndex = 0;
 
 	/** How keys are interpolated. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_Interpolation"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_Interpolation"))
 	EAnimInterpolationType Interpolation = EAnimInterpolationType::Linear;
 
 	/** Bone compression settings asset. Not written when empty. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_BoneCompression"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_BoneCompression"))
 	TObjectPtr<UAnimBoneCompressionSettings> BoneCompressionSettings = nullptr;
 
 	/** Curve compression settings asset. Not written when empty. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench|Anim Sequence", meta = (EditCondition = "bOverride_CurveCompression"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings", meta = (EditCondition = "bOverride_CurveCompression"))
 	TObjectPtr<UAnimCurveCompressionSettings> CurveCompressionSettings = nullptr;
+};
+
+/** Notifies of one name whose class is missing, as FindMissingNotifies lists them. */
+USTRUCT(BlueprintType)
+struct FAnimBenchMissingNotify
+{
+	GENERATED_BODY()
+
+	/** The name the notifies keep (often the missing Blueprint's class name, for example BP_FootLock_C). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AnimBench|Anim Sequence")
+	FName NotifyName;
+
+	/** How many notifies have this name. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AnimBench|Anim Sequence")
+	int32 Count = 0;
+
+	/** At least one of them has a length, so it was a notify state; replace it with ReplaceNotifyStates. Otherwise use ReplaceNotifies. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AnimBench|Anim Sequence")
+	bool bHasLength = false;
 };
 
 /**
@@ -218,6 +237,29 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Anim Sequence")
 	static TArray<UAnimNotifyState*> ReplaceNotifyStates(UAnimSequenceBase* Asset, FName NotifyName, TSubclassOf<UAnimNotifyState> NotifyStateClass);
+
+	/**
+	 * Like ReplaceNotifyStates, for instant notifies: puts a new notify of the given class on every notify with this name, keeping its
+	 * time and track (a length it had is dropped).
+	 *
+	 * @param Asset       Animation sequence or montage to change.
+	 * @param NotifyName  Name shown on the notify.
+	 * @param NotifyClass Notify to create on each match.
+	 * @return The new notifies, one per notify replaced; empty (and no change) when no notify has the name.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Anim Sequence")
+	static TArray<UAnimNotify*> ReplaceNotifies(UAnimSequenceBase* Asset, FName NotifyName, TSubclassOf<UAnimNotify> NotifyClass);
+
+	/**
+	 * The notifies whose class is missing (they keep their name but have no notify or notify state object, so they do nothing), one entry
+	 * per name. Common after migrating content from a sample project. The skeleton's named notifies (such as Footstep, handled in the Anim
+	 * Blueprint) have no object either but work, so they are not listed.
+	 *
+	 * @param Asset Animation sequence or montage to look at.
+	 * @return One entry per name: how many notifies have it, and whether they have a length (a notify state).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Anim Sequence")
+	static TArray<FAnimBenchMissingNotify> FindMissingNotifies(UAnimSequenceBase* Asset);
 
 	/**
 	 * Rewrites a float curve as InsideValue during each window and OutsideValue elsewhere, ramping over BlendTime at each edge. For

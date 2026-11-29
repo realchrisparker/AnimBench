@@ -15,6 +15,7 @@
 #include "Misc/PackageName.h"
 #include "MovieScene.h"
 #include "PropertyCustomizationHelpers.h"
+#include "Styling/AppStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
@@ -94,6 +95,64 @@ void FAnimBenchSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 			]
 		];
 
+	// The Basic FK rig because no rig is made for this skeleton: offer to make one (issue #40). Looked up once per skeleton, not per frame.
+	struct FNoRigCache
+	{
+		FSoftObjectPath Skeleton;
+		bool bNoRig = false;
+	};
+	const TSharedRef<FNoRigCache> NoRigCache = MakeShared<FNoRigCache>();
+	Category.AddCustomRow(LOCTEXT("CreateRigRow", "Create Control Rig"))
+		.Visibility(TAttribute<EVisibility>::CreateLambda([WeakSequence, NoRigCache]()
+		{
+			const USkeletalMesh* Mesh = WeakSequence.IsValid() && !WeakSequence->ControlRig.IsValid() ? WeakSequence->PreviewMesh.Get() : nullptr;
+			const USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
+			if (!Skeleton)
+			{
+				return EVisibility::Collapsed;
+			}
+			if (NoRigCache->Skeleton != FSoftObjectPath(Skeleton))
+			{
+				NoRigCache->Skeleton = FSoftObjectPath(Skeleton);
+				NoRigCache->bNoRig = !AnimBenchRigs::FindLayerableRigs(Skeleton).ContainsByPredicate([](const FAnimBenchRigEntry& Entry) { return Entry.bMadeForSkeleton; });
+			}
+			return NoRigCache->bNoRig ? EVisibility::Visible : EVisibility::Collapsed;
+		}))
+		.WholeRowContent()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.0f)
+			.VAlign(VAlign_Center)
+			.Padding(0.0f, 2.0f, 8.0f, 2.0f)
+			[
+				SNew(STextBlock)
+				.Font(IDetailLayoutBuilder::GetDetailFont())
+				.AutoWrapText(true)
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+				.Text(LOCTEXT("NoRigLine", "No Control Rig is made for this skeleton; the Basic FK rig is used."))
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				SNew(SButton)
+				.Text(LOCTEXT("CreateRigButton", "Create Control Rig"))
+				.ToolTipText(LOCTEXT("CreateRigButtonTooltip", "Makes a Control Rig for this skeleton (FK controls, IK for the arms and legs, and a Backwards Solve so it works as AnimBench's layer), then uses it."))
+				.OnClicked_Lambda([WeakToolkit, NoRigCache]()
+				{
+					if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+					{
+						if (Pinned->CreateControlRigForCharacter())
+						{
+							NoRigCache->Skeleton.Reset(); // a rig exists now
+						}
+					}
+					return FReply::Handled();
+				})
+			]
+		];
+
 	// Only the basic FK rig (an empty Control Rig) has helper controls to hide.
 	Category.AddCustomRow(HelpersHandle->GetPropertyDisplayName())
 		.Visibility(TAttribute<EVisibility>::CreateLambda([WeakSequence]()
@@ -123,11 +182,31 @@ void FAnimBenchSequenceDetails::CustomizeDetails(IDetailLayoutBuilder& DetailBui
 
 	AddPlaybackCategory(DetailBuilder, WeakToolkit, WeakSequence);
 
-	// Character, then Playback, then what Export writes.
+	// Preview Attachments: the list and switch as they are, plus a button to Epic's Skeleton editor for sockets.
+	IDetailCategoryBuilder& Attachments = DetailBuilder.EditCategory("Preview Attachments");
+	Attachments.AddProperty(DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, PreviewAttachments)));
+	Attachments.AddProperty(DetailBuilder.GetProperty(GET_MEMBER_NAME_CHECKED(UAnimBenchSequence, bShowSkeletonPreviewAssets)));
+	Attachments.AddCustomRow(LOCTEXT("EditSocketsRow", "Edit Sockets"))
+		.ValueContent()
+		[
+			SNew(SButton)
+			.Text(LOCTEXT("EditSockets", "Edit Sockets..."))
+			.ToolTipText(LOCTEXT("EditSocketsTooltip", "Opens the Skeleton editor for the character's skeleton, to add or place a socket (right-click a bone > Add Socket), or to add a preview asset to a bone or socket there. New sockets appear in Attach To."))
+			.OnClicked_Lambda([WeakToolkit]()
+			{
+				if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+				{
+					Pinned->OpenSkeletonEditor();
+				}
+				return FReply::Handled();
+			})
+		];
+
+	// Character, then Playback, then the viewport's attachments, then what Export writes.
 	DetailBuilder.SortCategories([](const TMap<FName, IDetailCategoryBuilder*>& Categories)
 	{
 		int32 Order = 0;
-		for (const FName Name : { FName("Character"), FName("Playback"), FName("Export") })
+		for (const FName Name : { FName("Character"), FName("Playback"), FName("Preview Attachments"), FName("Export") })
 		{
 			if (IDetailCategoryBuilder* const* Found = Categories.Find(Name))
 			{
@@ -361,6 +440,20 @@ TSharedRef<SWidget> FAnimBenchSequenceDetails::MakeRigMenu(TWeakPtr<FAnimBenchTo
 	for (const FAnimBenchRigEntry* Entry : MadeForSkeleton)
 	{
 		Menu.AddMenuEntry(FText::FromString(Entry->Name), FText::FromString(Entry->Path), FSlateIcon(), MakePick(Entry->Rig));
+	}
+	if (Skeleton)
+	{
+		Menu.AddMenuEntry(
+			FText::Format(LOCTEXT("CreateRigEntry", "Create Control Rig for {0}..."), FText::FromString(Skeleton->GetName())),
+			LOCTEXT("CreateRigEntryTooltip", "Makes a new Control Rig for this skeleton: FK controls for its bones, IK for the arms and legs it finds, and a Backwards Solve so it works as AnimBench's layer. The character then uses it."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Plus"),
+			FUIAction(FExecuteAction::CreateLambda([WeakToolkit]()
+			{
+				if (const TSharedPtr<FAnimBenchToolkit> Pinned = WeakToolkit.Pin())
+				{
+					Pinned->CreateControlRigForCharacter();
+				}
+			})));
 	}
 	Menu.EndSection();
 

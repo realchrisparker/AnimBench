@@ -69,6 +69,7 @@ After Save and Browse, the toolbar has these AnimBench tools, in groups separate
 
 - **Output:** **Export** bakes the animation into an Animation Sequence asset.
 - **Source animation:** **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
+- **Timing:** the **Timing** menu adds foot sync markers and footstep notifies, and measures how fast the animation travels (see [The Timing menu](#the-timing-menu)).
 - **Posing and keying:** **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)); **Pose** copies, pastes and mirrors poses.
 - **In-betweens:** **Tween** and its slider make in-between poses from the keys around the playhead.
 - **View:** **Frame Character** points the camera at the character; **Onion Skin** shows ghosts of the character on nearby frames, and the paths of the selected controls.
@@ -128,6 +129,34 @@ Two kinds of rig cannot be used, and AnimBench falls back to the Basic FK rig wi
 
 Changing the rig replaces the Control Rig track, so its keys are removed. AnimBench asks first, and the change can be undone.
 
+### Creating a Control Rig
+
+When no rig is made for your character's skeleton (a bought character, an enemy, anything that came without a rig), AnimBench can make one. Use any of these:
+
+- **Details panel:** click **Create Control Rig** on the line under the Control Rig row. The line shows while the Basic FK rig is used and no rig is made for the skeleton.
+- **Rig picker:** choose **Create Control Rig for <skeleton>...**.
+- **Content Browser:** right-click a Skeleton or a Skeletal Mesh > **AnimBench > Create Control Rig...**.
+
+A Save dialog asks where to put it. The default is `CR_<name>` next to the skeleton, without the `SK_` (SK_Mannequin gives `CR_Mannequin`). Picking an existing Control Rig rebuilds it in place, so assets that use it keep their reference. The rig is created and compiled but not saved: save it with **File > Save All**. Made from the Details panel, the character then uses it; AnimBench asks first when the rig track has keys.
+
+What the rig has:
+
+- **FK:** a control for every bone the mesh skins, named `<bone>_ctrl`, except helper bones (the same ones the Basic FK rig hides, see below).
+  - Colours: left side blue, right side red, middle yellow.
+  - The root is a large circle on the ground; the pelvis is a box.
+- **IK on each arm and leg it finds.** It looks for hand and foot bones by name (`hand_l`, `LeftHand`, `foot_r`, `R_Foot` and similar) and the two bones above each. Each limb gets:
+  - `<hand or foot>_ik_ctrl`: the IK target, lined up with the world.
+  - `<elbow or knee>_pole_ctrl`: where the elbow or knee points.
+  - A switch, which is 0 until you key it:
+    - **Legs start on IK**: key `leg_l_fk` to 1 to put a leg on FK.
+    - **Arms start on FK**: key `arm_l_ik` to 1 to put an arm on IK.
+    - Values in between blend.
+    - (Keys on AnimBench's layer add to a control's value, which is why a switch counts from 0.)
+- **A Forward Solve and a Backwards Solve**, so it works as AnimBench's layer. With no keys, the animation underneath comes through exactly, IK limbs included.
+- **Only Epic's own nodes.** The rig works without AnimBench: open it in the Control Rig editor to change or add to it, or use it in a Level Sequence.
+
+A skeleton whose hands and feet are not named that way gets FK controls only; the message after Create says which limbs got IK. The IK is a plain two-bone IK: it does not stretch, and there is no foot roll.
+
 ### Helper controls (Basic FK rig)
 
 Many skeletons have bones that are not meant to be posed by hand: IK targets, twist bones, weapon and attach points. On the Basic FK rig their controls clutter the viewport and the timeline, so AnimBench hides them. A hidden control is also switched off: its bone follows the animation underneath, and it cannot be keyed.
@@ -138,6 +167,14 @@ Many skeletons have bones that are not meant to be posed by hand: IK targets, tw
 - For example, Paragon's TwinBlast hides 90 of its 204 bone controls: 33 by name and 57 unskinned (its ultimate-weapon bones, collar flaps and dog tag). A line from a visible bone to its first hidden child is still drawn by Unreal's FK display.
 
 Rigs made for a character are not affected; they have their own designed controls.
+
+### Preview attachments (weapons and props)
+
+To animate with a weapon or prop in view, attach it to the character in the **Preview Attachments** section of the Details panel. Attachments are only for the view: they are not keyed or exported, and the skeleton and mesh are not changed. They follow their socket or bone as the animation plays and as you pose, and they are left out of pose thumbnails.
+
+- Click **+** to add an entry, then pick the **Mesh** (a static or skeletal mesh) and **Attach To**: the mesh's sockets are listed first, then every bone. **Location**, **Rotation** and **Scale** move it from there (in the socket's or bone's own space); untick **Visible** to hide it without removing it. The entries are saved with the AnimBench Sequence and can be undone.
+- **Show Skeleton Preview Assets** (on by default) also shows what was attached in Unreal's Skeleton editor (right-click a bone or socket > **Add Preview Asset**), on the skeleton or on the mesh. Set it up there once and every AnimBench Sequence for that character shows it.
+- **Edit Sockets...** opens the Skeleton editor for the character's skeleton. Add a socket there (right-click a bone > **Add Socket**) and place it with the gizmo; it then appears in **Attach To**.
 
 ## 6. Posing and keying
 
@@ -275,6 +312,16 @@ On export:
 - Montage sections replace the sections AnimBench made on the last export. Sections you add in the montage editor stay. AnimBench links its sections in time order, so the Montage plays through them; a link you change in the montage editor is kept. A section at the very start replaces the Montage's automatic "Default" section.
 - Items outside the playback range are not exported; the Output Log says so.
 
+### The Timing menu
+
+For walks, jogs, runs and strafes, the **Timing** menu on the toolbar does the foot work for you. It looks at the animation as it plays now (the animation clips plus your keys, over the playback range), the same way Export bakes it.
+
+- **Add Foot Sync Markers:** finds where each foot plants and puts **LeftFootDown** and **RightFootDown** markers on the Sync Markers track (added if missing). A foot counts as planted when it is down and has stopped moving over the ground. Running it again replaces the markers it added before; other markers stay.
+- **Add Footstep Notifies at Markers:** pick a notify class (for example your footstep Blueprint, or Play Sound) and a notify goes on the Notifies track at each foot marker. The markers are added first when there are none. Notifies of that class added before are replaced, so it can run again.
+- **Measure Move Speed:** shows how fast (cm/s) and which way the animation travels: from its root motion when the root moves, otherwise from its planted feet. Use it to place the exported animation on a blend space.
+
+Each is one undo step, and the results export like hand-made markers and notifies. The foot bones are `foot_l` and `foot_r`; for a skeleton without them AnimBench asks once which bones are the feet and remembers the answer in **Project Settings > AnimBench > Foot Tools**.
+
 ## 9. Exporting to an Animation Sequence
 
 Click **Export** in the toolbar. A save dialog opens:
@@ -325,6 +372,7 @@ Save the Montage together with the animation.
 - **Helper Bone Patterns:** bones whose Basic FK rig controls are hidden (see [Helper controls](#helper-controls-basic-fk-rig)). `*` matches anything, and case does not matter. The defaults are `ik_*`, `*twist*`, `*weapon*`, `*attach*`, `*socket*`, `*_end`, `VB *`, `interaction` and `center_of_mass`. A changed list applies to an asset the next time it is opened.
 - **Hide Unskinned Bones** (on by default): also hide the Basic FK rig controls of bones the Preview Mesh does not skin.
 - **Pose Library Folder:** where the Pose Library keeps its poses (`/Game/AnimBench/Poses` by default). Its sub-folders are the library's categories.
+- **Foot Bones** (Foot Tools): for skeletons whose feet are not `foot_l` and `foot_r`, their foot bones and which way the character faces (**Forward Yaw**: 90 when it faces +Y like the UE5 Mannequin, 0 when it faces +X). The foot tools fill this in the first time they meet such a skeleton; edit it here.
 
 The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
 
@@ -358,7 +406,11 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `get_viewport_camera(sequence)`, `set_viewport_camera(sequence, location, rotation)` | Read (returns location and rotation) or move the camera of the open tab. |
 | `get_control_rig(sequence)` | The Control Rig the sequence uses, or `None` for the Basic FK rig. |
 | `find_control_rigs(mesh, only_made_for_mesh=True)` | Object paths of the Control Rigs the rig picker would list for the mesh. |
+| `create_control_rig(mesh_or_skeleton, object_path="")` | The same as Create Control Rig: builds a rig for a skeletal mesh or a skeleton (a skeleton uses its preview mesh). An empty `object_path` means `CR_<name>` next to the skeleton; an existing Control Rig there is rebuilt in place. Not saved. Returns the rig, to pass to `set_control_rig`, or `None`. |
 | `export_to_anim_sequence(sequence, target)` | Same as the Export button, into an existing Animation Sequence, using the sequence's export settings (including the Montage). The sequence's AnimBench tab must be open. |
+| `add_foot_sync_markers(sequence, left_foot="", right_foot="")`, `add_footstep_notifies(sequence, notify_class)`, `measure_move_speed(sequence)` | Same as the Timing menu. Empty foot names use the skeleton's foot bones. The first two return how many they added (-1 when they could not run); `measure_move_speed` returns `(velocity, speed, direction)` or `None`. The tab must be open. |
+| `add_preview_attachment(sequence, mesh, attach_to, location, rotation, scale)`, `clear_preview_attachments(sequence)` | Add an entry to Preview Attachments, or remove them all. Undoable. |
+| `get_shown_preview_attachments(sequence)` | What the open tab shows on the character, as `"Mesh@Socket"`. |
 
 The export settings are the sequence's `export_settings` property:
 
@@ -405,6 +457,24 @@ They all work the same way:
 - **The "AnimBench" notify track is left alone.** AnimBench's Export rewrites that track every time, so the functions that add markers or notifies refuse to write there.
 - In Python, a function that returns `True`/`False` and also gives values back returns only the values, or `None` when it fails: `speed = get_anim_move_speed(clip)` is a tuple `(velocity, speed, direction)` or `None`.
 
+### From the Content Browser
+
+The most used tools are on the Content Browser's right-click menu, under **AnimBench**, and work on everything selected at once (one undo step for the lot). A message says what was done, and what was skipped and why.
+
+| Right-click on | Item | What it does |
+| --- | --- | --- |
+| Animation Sequences | **Add Foot Sync Markers** | LeftFootDown / RightFootDown sync markers where the feet plant, on a **Sync** notify track. |
+| | **Add Footstep Notifies at Markers...** | Asks for a notify class (and track name); a notify goes at each foot marker. Clips without markers get them first. |
+| | **Measure Move Speed** | A list of each clip's speed and direction, which you can copy. |
+| | **Create Locomotion Blend Space...** | Asks for a name and folder; makes a Direction by Speed blend space with each clip at its own direction and speed, and the first clip that does not travel as the idle at the centre. Then opens it. |
+| | **Sequence Settings...** | Root motion, loop, rate scale, additive, interpolation and compression: tick the ones to write, then Apply to all the selected clips. |
+| | **Fix Missing Notifies...** | Lists the notifies whose class is missing (they do nothing, often after migrating content) and gives them a class you pick. Also on Montages. |
+| Blend Spaces | **Rescale Axis...** | A new range for an axis; the samples move with it. |
+| Skeletons | **Copy Blend Profiles From...** | Copies another skeleton's blend profiles onto the selected ones. |
+| Skeletons and Skeletal Meshes | **Create Control Rig...** | Makes a Control Rig for the skeleton (see [Creating a Control Rig](#creating-a-control-rig)). One Save dialog per skeleton. |
+
+The foot tools use the skeleton's foot bones as in [The Timing menu](#the-timing-menu).
+
 ### Animation Sequences
 
 `unreal.AnimBenchAnimSequenceLibrary`:
@@ -416,6 +486,8 @@ They all work the same way:
 | `get_anim_move_speed(sequence, left_foot_bone="foot_l", right_foot_bone="foot_r", mesh_forward_yaw=90)` | How fast (cm/s) and which way (degrees: 0 forward, 90 right, -90 left, 180 back) a clip travels. A clip with root motion is measured from its root, exactly; an in-place clip from its planted feet. `mesh_forward_yaw` is the way the character faces in mesh space: 90 for the UE5 Mannequin, 0 for a mesh that faces +X. |
 | `add_notifies_at_sync_markers(sequence, marker_names, notify_class, notify_track_name="Footsteps", clear_track=True)` | Adds a notify of `notify_class` at every sync marker with one of the names, for example footsteps at LeftFootDown and RightFootDown. `clear_track` empties the track first, so running it again does not double the notifies. |
 | `replace_notify_states(asset, notify_name, notify_state_class)` | Gives every notify with that name a new notify state of `notify_state_class`, keeping its time, length and track. For notifies whose Blueprint class went missing (common after migrating content from a sample project). Works on sequences and montages. Returns the new notify states, so you can set their properties. |
+| `replace_notifies(asset, notify_name, notify_class)` | The same for instant notifies: each notify with that name gets a new notify of `notify_class`, at the same time and on the same track. |
+| `find_missing_notifies(asset)` | The notifies whose class is missing, one entry per name, with `notify_name`, `count` and `has_length` (a length means it was a notify state). The skeleton's named notifies (such as Footstep) have no class either but work, so they are not listed. |
 | `set_curve_windows(sequence, curve_name, windows, blend_time=0.1, inside_value=1, outside_value=0)` | Rewrites a float curve as `inside_value` during each time window and `outside_value` elsewhere, ramping over `blend_time` seconds at each edge. Windows are `unreal.Vector2D(start, end)` in seconds; windows closer than two ramps merge. For gating curves, such as turning hand IK off during a reload. Works on sequences and montages. |
 
 The settings enums that Blueprints cannot use are set from Python:
@@ -446,8 +518,9 @@ changed = unreal.AnimBenchAnimSequenceLibrary.apply_sequence_settings(clips, set
 | `rescale_blend_space_axis(blend_space, axis, min, max)` | Changes an axis range and moves every sample with it, so samples keep their relative places. Samples within 5 % of an end go onto the end. Refused, with no change, when two samples would land on the same point. |
 | `add_blend_space_sample(blend_space, animation, x, y=0, rate_scale=1)` | Adds an animation at a point and rebuilds the blend space. Returns the sample's index, or -1 when it is refused: a sample is already at that point, the point is outside the axis ranges (widen the axis first; the blend space is not widened for you), the animation is on another skeleton, or its additive type does not suit the blend space. |
 | `clear_blend_space_samples(blend_space)` | Removes every sample and keeps the axes. |
+| `create_locomotion_blend_space(clips, package_path, asset_name, direction_step=45, min_speed=10, left_foot_bone="foot_l", right_foot_bone="foot_r", mesh_forward_yaw=90)` | Same as Create Locomotion Blend Space in the Content Browser: each clip that travels goes at its own direction (rounded to `direction_step`; a backward clip on both -180 and 180) and speed; the first clip slower than `min_speed` is the idle at the centre. Direction runs -180 to 180 (wrapped), Speed from 0 to the fastest clip rounded up to 100. Returns the new blend space, or `None` when no clip travels. |
 
-Example 5 puts these together with `get_anim_move_speed`: it measures every walk and jog and places each one at its own direction and speed.
+Example 5 does the same step by step with `get_anim_move_speed`, if you want to change how clips are placed.
 
 ### Skeletons
 
@@ -482,7 +555,7 @@ Pick a Preview Mesh in the Details panel. If the mesh was moved or deleted, pick
 The message gives the reason: the rig could not be loaded, is a rig module, has no Backwards Solve event, or does not fit the mesh. Pick another rig, or use the FK rig.
 
 **The rig picker says no Control Rig is made for this skeleton.**
-Your project has no rig made for that skeleton. Use the Basic FK rig, try a rig from "Rigs made for other skeletons", or create a Control Rig for your character.
+Your project has no rig made for that skeleton. Click **Create Control Rig** to make one (see [Creating a Control Rig](#creating-a-control-rig)), use the Basic FK rig, or try a rig from "Rigs made for other skeletons".
 
 **Export says the target uses a different skeleton.**
 An existing Animation Sequence can only be overwritten by an export for the same skeleton. Choose a new asset name instead.

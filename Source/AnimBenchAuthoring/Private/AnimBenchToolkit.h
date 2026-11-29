@@ -27,6 +27,7 @@ class UMovieSceneControlRigParameterSection;
 class UMovieSceneControlRigParameterTrack;
 struct FRigControlElement;
 class UMovieSceneSection;
+class UMovieSceneTrack;
 class USkeletalMesh;
 class USkeletalMeshComponent;
 class USkeleton;
@@ -61,6 +62,30 @@ public:
 	/** Asks where to save, then exports to a new (or chosen existing, which is overwritten) AnimSequence. */
 	void Export();
 
+	// ---- Timing menu (foot tools on the animation being made) ----
+
+	/**
+	 * Bakes the current animation in memory, finds where the feet plant, and puts LeftFootDown / RightFootDown markers on the character's
+	 * Sync Markers track (created when missing), replacing the ones with those names, as one undoable step. LeftFoot / RightFoot empty means
+	 * the skeleton's foot bones (Project Settings > AnimBench > Foot Tools, else foot_l / foot_r, else bAsk asks). Returns the number of
+	 * markers added, -1 when it could not run; OutMessage says what happened.
+	 */
+	int32 AddFootSyncMarkers(FText& OutMessage, bool bAsk = true, FName LeftFoot = NAME_None, FName RightFoot = NAME_None);
+	/**
+	 * A notify of NotifyClass on the Notifies track (created when missing) at every LeftFootDown / RightFootDown marker, adding the markers
+	 * first when there are none. Notifies of that class added before are replaced. One undoable step. Returns the number added, -1 on error.
+	 */
+	int32 AddFootstepNotifies(TSubclassOf<class UAnimNotify> NotifyClass, FText& OutMessage, bool bAsk = true);
+	/** How fast and which way the current animation travels (baked in memory). False when it cannot be measured; OutMessage says why. */
+	bool MeasureMoveSpeed(FVector2D& OutVelocity, float& OutSpeed, float& OutDirection, FText& OutMessage, bool bAsk = true);
+
+	// ---- Preview attachments ----
+
+	/** The attachments shown in the viewport now, as "Asset@Socket". */
+	TArray<FString> GetShownPreviewAttachments() const;
+	/** Opens Epic's Skeleton editor for the character's skeleton (to make or place sockets, or add preview assets there). */
+	void OpenSkeletonEditor() const;
+
 	/**
 	 * Switches the character to another mesh, as one undoable step. A mesh on the same skeleton is swapped in place. A different
 	 * skeleton cannot use the current Control Rig, so the Control Rig track is rebuilt for it (its keys are dropped) and animation clips
@@ -75,6 +100,13 @@ public:
 	 * and offers to use a rig that does not fit anyway; bUseEvenIfItDoesNotFit skips the fit check. Returns false when the user said no.
 	 */
 	bool ChangeControlRig(const FControlRigAssetSoftReference& NewRig, bool bInteractive, bool bUseEvenIfItDoesNotFit = false);
+
+	/**
+	 * Create Control Rig (issue #40): asks where to save, builds a Control Rig for the character's skeleton (FK, IK for arms and legs, a
+	 * Backwards Solve; see AnimBenchRigBuilder) and switches the sequence to it, asking first when the rig track has keys. A notification
+	 * says what was made. Returns the rig, or null when cancelled or it failed.
+	 */
+	UObject* CreateControlRigForCharacter();
 
 	/** Shows or hides the basic FK rig's helper-bone controls (see UAnimBenchSettings::HelperBonePatterns), as one undoable step. */
 	void SetShowHelperControls(bool bShow);
@@ -224,6 +256,16 @@ private:
 	TSharedRef<SWidget> MakePoseMenu();
 	/** The Onion Skin toolbar menu: onion skin on/off with ghost counts and spacing, and trajectories on/off. */
 	TSharedRef<SWidget> MakeOnionSkinMenu();
+	/** The Timing toolbar menu: foot sync markers, footstep notifies and move speed for the animation being made. */
+	TSharedRef<SWidget> MakeTimingMenu();
+	/** Bakes the sequence (rig plus clips, over the playback range) into an animation in memory, the same way Export does. */
+	UAnimSequence* BakeToTransientAnimation(FText& OutError);
+	/** Bakes the current animation into Target (its motion only), the way Export does. */
+	bool BakeInto(UAnimSequence& Target, FText& OutError);
+	/** The character's track of TrackClass, created (and shown in Sequencer) when missing. */
+	UMovieSceneTrack* FindOrAddCharacterTrack(TSubclassOf<UMovieSceneTrack> TrackClass);
+	/** Foot bones for the character's skeleton: given ones when both are set, else the settings, else foot_l / foot_r, else bAsk asks. */
+	bool ResolveFootBones(FName LeftFoot, FName RightFoot, bool bAsk, struct FAnimBenchFootBones& OutBones) const;
 	/** Every animation clip on the character, as one undoable step. */
 	void RemoveAllAnimationClips();
 	/** Every animation clip on the character. */
@@ -371,6 +413,10 @@ private:
 	/** Onion skin and trajectories (see FAnimBenchViewAids). */
 	TUniquePtr<FAnimBenchViewAids> ViewAids;
 	friend class FAnimBenchViewAids;
+
+	/** Weapons and props shown on the character's sockets (Preview Attachments, and the skeleton's preview assets). */
+	TUniquePtr<class FAnimBenchPreviewAttachments> PreviewAttachments;
+	friend class FAnimBenchPreviewAttachments;
 
 	/** The tween slider on the toolbar (see FAnimBenchTween). */
 	TUniquePtr<FAnimBenchTween> Tween;

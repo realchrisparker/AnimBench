@@ -3,6 +3,7 @@
 #include "AnimBenchEditorLibrary.h"
 
 #include "AnimBenchContentBrowser.h"
+#include "AnimBenchControlRigBuilder.h"
 #include "AnimBenchViewAids.h"
 #include "AnimBenchLog.h"
 #include "AnimBenchRigList.h"
@@ -18,6 +19,8 @@
 #include "ControlRig.h"
 #include "Editor.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Misc/PackageName.h"
 #include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
@@ -530,4 +533,121 @@ TArray<FString> UAnimBenchEditorLibrary::FindControlRigs(USkeletalMesh* Mesh, bo
 		}
 	}
 	return Paths;
+}
+
+UObject* UAnimBenchEditorLibrary::CreateControlRig(UObject* MeshOrSkeleton, const FString& ObjectPath)
+{
+	USkeletalMesh* Mesh = Cast<USkeletalMesh>(MeshOrSkeleton);
+	USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : Cast<USkeleton>(MeshOrSkeleton);
+	if (!Mesh)
+	{
+		Mesh = AnimBenchRigBuilder::FindMeshForSkeleton(Skeleton);
+	}
+	if (!Mesh || !Skeleton)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CreateControlRig needs a skeletal mesh, or a skeleton that a skeletal mesh uses; got %s."), *GetPathNameSafe(MeshOrSkeleton));
+		return nullptr;
+	}
+
+	FString Path = ObjectPath.IsEmpty() ? AnimBenchRigBuilder::GetDefaultRigObjectPath(*Skeleton) : ObjectPath;
+	if (!Path.Contains(TEXT(".")))
+	{
+		Path += TEXT(".") + FPackageName::GetLongPackageAssetName(Path); // /Game/Rigs/CR_Hero -> /Game/Rigs/CR_Hero.CR_Hero
+	}
+	FAnimBenchRigBuildReport Report;
+	FText Error;
+	UObject* Rig = AnimBenchRigBuilder::CreateControlRig(*Mesh, Path, Report, Error);
+	if (!Rig)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("CreateControlRig: %s"), *Error.ToString());
+	}
+	return Rig;
+}
+
+int32 UAnimBenchEditorLibrary::AddFootSyncMarkers(UAnimBenchSequence* Sequence, const FName LeftFoot, const FName RightFoot)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("AddFootSyncMarkers: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return -1;
+	}
+
+	FText Message;
+	const int32 Count = Toolkit->AddFootSyncMarkers(Message, /*bAsk*/ false, LeftFoot, RightFoot);
+	UE_LOG(LogAnimBench, Display, TEXT("AddFootSyncMarkers: %s"), *Message.ToString());
+	return Count;
+}
+
+int32 UAnimBenchEditorLibrary::AddFootstepNotifies(UAnimBenchSequence* Sequence, const TSubclassOf<UAnimNotify> NotifyClass)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("AddFootstepNotifies: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return -1;
+	}
+
+	FText Message;
+	const int32 Count = Toolkit->AddFootstepNotifies(NotifyClass, Message, /*bAsk*/ false);
+	UE_LOG(LogAnimBench, Display, TEXT("AddFootstepNotifies: %s"), *Message.ToString());
+	return Count;
+}
+
+bool UAnimBenchEditorLibrary::MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVector& OutVelocity, float& OutSpeed, float& OutDirection)
+{
+	OutVelocity = FVector::ZeroVector;
+	OutSpeed = 0.f;
+	OutDirection = 0.f;
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("MeasureMoveSpeed: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+
+	FVector2D Velocity;
+	FText Message;
+	const bool bOk = Toolkit->MeasureMoveSpeed(Velocity, OutSpeed, OutDirection, Message, /*bAsk*/ false);
+	OutVelocity = FVector(Velocity.X, Velocity.Y, 0.0);
+	UE_LOG(LogAnimBench, Display, TEXT("MeasureMoveSpeed: %s"), *Message.ToString());
+	return bOk;
+}
+
+bool UAnimBenchEditorLibrary::AddPreviewAttachment(UAnimBenchSequence* Sequence, UObject* Mesh, const FName AttachTo, const FVector Location,
+	const FRotator Rotation, const FVector Scale)
+{
+	if (!Sequence || !(Cast<UStaticMesh>(Mesh) || Cast<USkeletalMesh>(Mesh)))
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("AddPreviewAttachment: needs an AnimBench Sequence and a static or skeletal mesh (got %s)."), *GetNameSafe(Mesh));
+		return false;
+	}
+
+	FAnimBenchPreviewAttachment Attachment;
+	Attachment.Mesh = Mesh;
+	Attachment.AttachTo = AttachTo;
+	Attachment.Location = Location;
+	Attachment.Rotation = Rotation;
+	Attachment.Scale = Scale;
+
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "AddAttachment", "Add Preview Attachment"));
+	Sequence->Modify();
+	Sequence->PreviewAttachments.Add(Attachment);
+	return true;
+}
+
+void UAnimBenchEditorLibrary::ClearPreviewAttachments(UAnimBenchSequence* Sequence)
+{
+	if (Sequence && !Sequence->PreviewAttachments.IsEmpty())
+	{
+		const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "ClearAttachments", "Clear Preview Attachments"));
+		Sequence->Modify();
+		Sequence->PreviewAttachments.Reset();
+	}
+}
+
+TArray<FString> UAnimBenchEditorLibrary::GetShownPreviewAttachments(UAnimBenchSequence* Sequence)
+{
+	const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	return Toolkit ? Toolkit->GetShownPreviewAttachments() : TArray<FString>();
 }

@@ -4,9 +4,11 @@
 
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "Templates/SubclassOf.h"
 #include "AnimBenchEditorLibrary.generated.h"
 
 class UAnimBenchSequence;
+class UAnimNotify;
 class UAnimSequence;
 class UAnimSequenceBase;
 class USkeletalMesh;
@@ -262,4 +264,54 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
 	static TArray<FString> FindControlRigs(USkeletalMesh* Mesh, bool bOnlyMadeForMesh = true);
+
+	/**
+	 * Same as Create Control Rig (Details > Character, or right-click a skeleton or skeletal mesh > AnimBench): builds a Control Rig for a
+	 * skeletal mesh or skeleton (a skeleton uses its preview mesh, else a mesh made with it). The rig has an FK control per posable bone,
+	 * IK for the arms and legs it finds, and a Backwards Solve, so it works as AnimBench's layer. ObjectPath empty means CR_<skeleton name>
+	 * next to the skeleton; an existing Control Rig at the path is rebuilt in place. Not saved. Returns the rig (put it on a sequence with
+	 * set_control_rig), or None; the Output Log says why.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
+	static UObject* CreateControlRig(UObject* MeshOrSkeleton, const FString& ObjectPath = TEXT(""));
+
+	/**
+	 * Same as Timing > Add Foot Sync Markers: finds where the feet plant in the animation (clips plus keys) and puts LeftFootDown /
+	 * RightFootDown markers on the Sync Markers track, replacing the ones added before. LeftFoot / RightFoot empty means the skeleton's
+	 * foot bones (Project Settings > AnimBench > Foot Tools, else foot_l / foot_r). The tab must be open. Undoable. Returns the number of
+	 * markers added, -1 when it could not run (the Output Log says why).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Timing")
+	static int32 AddFootSyncMarkers(UAnimBenchSequence* Sequence, FName LeftFoot = NAME_None, FName RightFoot = NAME_None);
+
+	/**
+	 * Same as Timing > Add Footstep Notifies at Markers: a notify of NotifyClass at each foot sync marker on the Notifies track (the markers
+	 * are added first when there are none); notifies of that class added before are replaced. The tab must be open. Undoable. Returns the
+	 * number added, -1 when it could not run.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Timing")
+	static int32 AddFootstepNotifies(UAnimBenchSequence* Sequence, TSubclassOf<UAnimNotify> NotifyClass);
+
+	/**
+	 * Same as Timing > Measure Move Speed: how fast (cm/s) and which way (degrees from forward, +90 right) the animation travels, from its
+	 * root motion or its planted feet. The tab must be open. Returns false when it does not travel.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Timing")
+	static bool MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVector& OutVelocity, float& OutSpeed, float& OutDirection);
+
+	/**
+	 * Adds a mesh (static or skeletal) shown on the character's socket or bone AttachTo in the viewport, the same as an entry in Details >
+	 * Preview Attachments. Only for the view; works with the tab closed too. Undoable. False when the mesh is not a static or skeletal mesh.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Preview Attachments")
+	static bool AddPreviewAttachment(UAnimBenchSequence* Sequence, UObject* Mesh, FName AttachTo, FVector Location = FVector::ZeroVector,
+		FRotator Rotation = FRotator::ZeroRotator, FVector Scale = FVector(1.0, 1.0, 1.0));
+
+	/** Removes every entry of Details > Preview Attachments (the Skeleton editor's preview assets stay). Undoable. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Preview Attachments")
+	static void ClearPreviewAttachments(UAnimBenchSequence* Sequence);
+
+	/** What the open tab shows on the character now, as "Asset@Socket": its Preview Attachments and the skeleton's preview assets. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Preview Attachments")
+	static TArray<FString> GetShownPreviewAttachments(UAnimBenchSequence* Sequence);
 };

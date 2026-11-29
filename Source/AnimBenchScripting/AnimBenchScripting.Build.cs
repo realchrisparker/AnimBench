@@ -20,7 +20,12 @@ public class AnimBenchScripting : ModuleRules
 		{
 			"UnrealEd",
 			"AssetRegistry",
+			"AssetTools",
 			"AnimationBlueprintLibrary",
+			"ContentBrowser",
+			"ToolMenus",
+			"Slate",
+			"SlateCore",
 			"AnimBenchAuthoring" // LogAnimBench, the plugin's one log category
 		});
 	}
