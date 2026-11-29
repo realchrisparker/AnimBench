@@ -2623,7 +2623,8 @@ void FAnimBenchToolkit::WriteNotifiesAndSyncMarkers(UAnimSequence& Target)
 	Target.RefreshCacheData();
 	if (Outside > 0)
 	{
-		UE_LOG(LogAnimBench, Warning, TEXT("%s: %d notifies or sync markers are outside the playback range and were not exported."), *GetNameSafe(Sequence), Outside);
+		UE_LOG(LogAnimBench, Warning, TEXT("%s: %d %s outside the playback range and %s not exported."), *GetNameSafe(Sequence), Outside,
+			Outside == 1 ? TEXT("notify or sync marker is") : TEXT("notifies or sync markers are"), Outside == 1 ? TEXT("was") : TEXT("were"));
 	}
 }
 
@@ -2884,8 +2885,10 @@ TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExportForRole()
 		for (const UAnimBenchMarkerSection* Section : MontageSections) { Count(Section); }
 		if (Outside > 0)
 		{
-			AnimBenchChecks::Add(Results, Label, TEXT("PastTheEnd"), FString::Printf(
-				TEXT("%d notifies, sync markers or montage sections are outside the playback range, so they are not exported. Move them in, or widen the range."), Outside), FirstFrame);
+			AnimBenchChecks::Add(Results, Label, TEXT("PastTheEnd"), Outside == 1
+				? FString(TEXT("A notify, sync marker or montage section is outside the playback range, so it is not exported. Move it in, or widen the range."))
+				: FString::Printf(TEXT("%d notifies, sync markers or montage sections are outside the playback range, so they are not exported. Move them in, or widen the range."), Outside),
+				FirstFrame);
 		}
 	}
 	{
@@ -2913,8 +2916,9 @@ TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExportForRole()
 		if (Outside > 0)
 		{
 			AnimBenchChecks::Add(Results, Label, TEXT("KeysOutsideRange"), FString::Printf(
-				TEXT("%d rig keys are outside the playback range (%d to %d), so they are not exported. Widen the range (Details > Playback > Fit to Keys) or delete them."),
-				Outside, ToFrame(Start), ToFrame(End)), FirstFrame);
+				TEXT("%d rig %s outside the playback range (%d to %d), so %s not exported. Widen the range (Details > Playback > Fit to Keys) or delete %s."),
+				Outside, Outside == 1 ? TEXT("key is") : TEXT("keys are"), ToFrame(Start), ToFrame(End), Outside == 1 ? TEXT("it is") : TEXT("they are"),
+				Outside == 1 ? TEXT("it") : TEXT("them")), FirstFrame);
 		}
 	}
 

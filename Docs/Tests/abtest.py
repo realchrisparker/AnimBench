@@ -6,6 +6,9 @@ import unreal
 
 lib = unreal.EditorAssetLibrary
 
+# Set by run_all.py: called with a message when a step of run_steps raises, so the run goes on to the next script.
+step_failed_hook = None
+
 
 class Results:
     """Collects PASS / FAIL lines, logs each one, and shows them all in a dialog at the end."""
@@ -79,8 +82,11 @@ def run_steps(steps, delay=0.6):
             step()
         except Exception as error:  # report and stop rather than leave a callback running
             import traceback
-            unreal.log_error("[AnimBench test] step %s failed: %s\n%s" % (getattr(step, "__name__", "?"), error, traceback.format_exc()))
+            message = "step %s failed: %s" % (getattr(step, "__name__", "?"), error)
+            unreal.log_error("[AnimBench test] %s\n%s" % (message, traceback.format_exc()))
             unreal.unregister_slate_post_tick_callback(state["handle"])
+            if step_failed_hook:
+                step_failed_hook(message)
         finally:
             state["busy"] = False
 

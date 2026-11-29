@@ -51,15 +51,9 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 
 ## 4. The AnimBench tab
 
-```
-+------------------------------+--------------+
-|                              |   Details    |
-|           Viewport           |              |
-|                              +--------------+
-+------------------------------+ Pose Library |
-|     Timeline (Sequencer)     |              |
-+------------------------------+--------------+
-```
+![The AnimBench tab: the viewport over the timeline on the left, Details over the Pose Library on the right. Manny waves on CR_Mannequin_Body keys, layered over the MM_Idle animation.](Images/AnimBench_Tab.jpg)
+
+*The viewport and the timeline on the left; Details and the Pose Library on the right. Here Manny waves: keys on CR_Mannequin_Body, layered over the MM_Idle animation.*
 
 - **Viewport:** the character with its Control Rig controls. The camera works as in other editor viewports (see [Posing and keying](#6-posing-and-keying)).
 - **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings. **Preview Scene Settings** opens as a tab beside it (see [Viewport and preview settings](#viewport-and-preview-settings)).
@@ -71,7 +65,7 @@ After Save and Browse, the toolbar has these AnimBench tools, in groups separate
 - **Output:** **Export** bakes the animation into an Animation Sequence asset.
 - **Source animation:** **Base Animation** picks an existing animation to build on (see [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)).
 - **Timing:** the **Timing** menu adds foot sync markers and footstep notifies, and measures how fast the animation travels (see [The Timing menu](#the-timing-menu)).
-- **Posing and keying:** **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)); **Pose** copies, pastes and mirrors poses.
+- **Posing and keying:** **Key Pose** keys the rig's pose at the playhead (see [Posing and keying](#6-posing-and-keying)); **Pose** copies, pastes and mirrors poses. With a second character, the **character picker** (which character the tools act on) and **Match** come first (see [Paired animations](#10-paired-animations-two-characters)).
 - **In-betweens:** **Tween** and its slider make in-between poses from the keys around the playhead.
 - **View:** **Frame Character** points the camera at the character; **Onion Skin** shows ghosts of the character on nearby frames, and the paths of the selected controls.
 

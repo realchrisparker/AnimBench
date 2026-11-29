@@ -79,12 +79,12 @@ These are the Blueprint and Python tools from the Apex Meridian code, described 
 | 21 | **Reports and lint** | `DescribeAnimAsset` and `LintAnimFolder` find wrong skeletons, mixed additive blend spaces and similar mistakes. | not started | M | Could also run as part of export (a later phase of the original plan). |
 | 22 | **Blend space tools** | Create and edit blend spaces from script. | done | M | `unreal.AnimBenchBlendSpaceLibrary` (issue #21). Fixes over Apex Meridian: a refused sample no longer widens the axis (the engine's AddSample does), rescaling no longer drops samples that move onto a place another sample is leaving, and a 1D blend space refuses axis 1. |
 | 23 | **Skeleton tools** | Slots, virtual bones, copy blend profiles. | done | S to M | `unreal.AnimBenchSkeletonLibrary` (issue #22), plus read-only lists (slots, virtual bones, blend profiles and their bone scales) that the tests needed and scripts can use to check before adding. |
-| 24 | **Anim Blueprint graph, state machine and anim layer tools** | Editor Python cannot create graph nodes; these fill the gap. | not started | L | |
-| 25 | **Property text and simple asset creation** | Read or write any property as text; create assets without factories (factories from Python can crash the editor). | not started | S | |
-| 26 | **Chooser compile** | Recompile chooser tables after edits. | not started | S | Needs the `Chooser` plugin declared as a dependency, or its own optional module. |
-| 27 | **Physics asset pair collision** | Turn collision between body pairs on or off (the engine has no script call). | not started | S | |
-| 28 | **Cascadeur-style checks** | Start and end pose match, speed match between clips, attack phase markers, import presets, lint for upper-body clips. | not started | M each | Proposals from the original plan; the owner decides which matter. |
-| 29 | **Physics asset builder** | Fits capsules from skin weights, sets joint limits, tests ragdolls. The method is documented in the original plan. | not started | XL | |
+| 24 | **Anim Blueprint graph, state machine and anim layer tools** | Editor Python cannot create graph nodes; these fill the gap. | not in scope (owner, 2026-11-29: not about making animations; issue closed as not planned) | L | |
+| 25 | **Property text and simple asset creation** | Read or write any property as text; create assets without factories (factories from Python can crash the editor). | not in scope (owner, 2026-11-29: not about making animations; issue closed as not planned) | S | |
+| 26 | **Chooser compile** | Recompile chooser tables after edits. | not in scope (owner, 2026-11-29: not about making animations; issue closed as not planned) | S | Needs the `Chooser` plugin declared as a dependency, or its own optional module. |
+| 27 | **Physics asset pair collision** | Turn collision between body pairs on or off (the engine has no script call). | not in scope (owner, 2026-11-29: not about making animations; issue closed as not planned) | S | |
+| 28 | **Cascadeur-style checks** | Start and end pose match, and speed match, between clips that chain or blend. | future (owner, 2026-11-29: not version 1) | M | Trimmed 2026-11-29: the loop seam, root motion and sync marker checks are covered by #20; attack phase markers, import presets and the upper-body lint were dropped as game logic. |
+| 29 | **Physics asset builder** | Fits capsules from skin weights, sets joint limits, tests ragdolls. The method is documented in the original plan. | not in scope (owner, 2026-11-29: not about making animations; issue closed as not planned) | XL | |
 
 ### New, not ranked yet (proposed 2026-11-28)
 
@@ -100,7 +100,7 @@ These are the Blueprint and Python tools from the Apex Meridian code, described 
 | Rank | Feature | Why | Status | Size | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 30 | **Adapter around engine internals** | Adding the Control Rig track and activating its edit mode copy private engine code; engine upgrades can break them. | not started | M | Do before 5.9 support. |
-| 31 | **Automated tests** | The checks run so far are throwaway scripts. | not started | M | Turn them into a repeatable Python test set. |
+| 31 | **Automated tests** | The checks are per-feature scripts in Docs/Tests, run one at a time. | version 1, trimmed (owner, 2026-11-29) | S | Version 1: one runner for the existing scripts with a summary, a README, and a step in Plugin Build.txt. A broader test set and the Automation framework come later (issue #30). |
 | 32 | **5.9 support** | After 5.9 releases. | not started | M | |
 | 33 | **AI-assisted features** | Later phase, not version 1. | not started | XL | Read the 5.9 notes first. Design so every operation is just "read and write Control Rig keys". |
 
