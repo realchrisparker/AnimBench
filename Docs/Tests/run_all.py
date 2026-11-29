@@ -9,7 +9,7 @@
 # The summary is also written to <Project>/Saved/AnimBenchTests/summary.txt. Each script works in its own folder under
 # /Game/_AnimBenchTest and changes nothing else; the folder is deleted at the end.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import datetime
 import glob

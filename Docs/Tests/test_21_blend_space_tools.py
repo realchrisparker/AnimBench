@@ -4,7 +4,7 @@
 # and jogs (read only; nothing is saved), runs every check, shows the results in a dialog, and leaves BS_Locomotion open: hold Ctrl and
 # move the preview point to see it blend. Delete /Game/_AnimBenchTest afterwards (don't save it).
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import os
 import sys
@@ -57,7 +57,7 @@ R.check("19 samples placed (walks at 300, jogs at 600, idle at 0)", added == 19 
 R.check("Point outside the range refused", B.add_blend_space_sample(bs, idle, 0, 900, 1.0) == -1)
 R.check("...and the axis was not widened", axes(bs)[1] == ("Speed", 0.0, 600.0), str(axes(bs)[1]))
 R.check("Point already taken refused", B.add_blend_space_sample(bs, idle, 0, 0, 1.0) == -1)
-ue4 = unreal.load_asset("/Game/A_Surface_Footstep/Mannequin/Animations/ThirdPersonWalk")
+ue4 = unreal.load_asset("/Engine/Tutorial/SubEditors/TutorialAssets/Character/Tutorial_Walk_Fwd")  # UE4 Mannequin, in engine content
 if ue4:
     R.check("Clip on another skeleton refused", B.add_blend_space_sample(bs, ue4, 45, 100, 1.0) == -1)
 

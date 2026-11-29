@@ -9,7 +9,7 @@
 #   - making it again at the same path rebuilds it in place.
 # It takes a few seconds, then shows the results and leaves the AnimBench tab open. Delete /Game/_AnimBenchTest afterwards (don't save).
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import math
 import os

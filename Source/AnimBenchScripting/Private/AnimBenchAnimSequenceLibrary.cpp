@@ -1,4 +1,4 @@
-// AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+// AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 #include "AnimBenchAnimSequenceLibrary.h"
 #include "AnimBenchLog.h"

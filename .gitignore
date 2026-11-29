@@ -11,3 +11,11 @@ DerivedDataCache/
 
 __pycache__/
 *.pyc
+
+# Internal planning notes, kept locally only.
+Docs/Features.md
+Docs/Phase0_Notes.md
+Docs/Phase1_Notes.md
+
+# Built from the Markdown manual by Docs/build_manual_pdf.py at release (it ships in the zip, not in git).
+Documentation/AnimBench_User_Manual.pdf

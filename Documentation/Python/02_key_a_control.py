@@ -4,7 +4,7 @@
 # Run with Tools > Execute Python Script. Edit the settings below first. Works with the tab open or closed; with the tab open the
 # character follows right away.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import unreal
 

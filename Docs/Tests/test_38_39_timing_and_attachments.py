@@ -8,7 +8,7 @@
 #
 # The menus themselves (Timing on the toolbar, Content Browser right-click > AnimBench) run the same code; see the test comment on #38.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import os
 import sys

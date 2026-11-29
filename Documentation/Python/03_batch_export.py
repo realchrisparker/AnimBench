@@ -4,7 +4,7 @@
 # the same as clicking Export in its tab, including its export settings (and Montage, "AM_<name>", when they ask for one).
 # Run with Tools > Execute Python Script. Edit FOLDER first.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import re
 import unreal

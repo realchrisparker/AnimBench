@@ -8,7 +8,7 @@
 # 300 cm/s and jogs at 600 cm/s in eight directions.
 # Run with Tools > Execute Python Script. Edit the settings below first.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import math
 import unreal

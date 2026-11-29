@@ -5,7 +5,7 @@
 # Run with Tools > Execute Python Script. Edit the settings below first. The AnimBench tab opens and the steps run over the next
 # second or so (the characters live in the tab, which needs a few editor ticks to set them up).
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import unreal
 

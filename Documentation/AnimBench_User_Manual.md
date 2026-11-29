@@ -716,4 +716,4 @@ A rig made for one skeleton cannot drive another, so the Control Rig track was r
 
 ---
 
-AnimBench © 2026 Job Studios. All rights reserved. See `LICENSE`.
+AnimBench © 2026 Job Studios. Released under the MIT License; see `LICENSE`.

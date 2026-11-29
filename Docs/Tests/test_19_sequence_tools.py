@@ -4,7 +4,7 @@
 # originals are not touched), runs every check, shows the results in a dialog, and leaves the walk open so you can look at its
 # markers, notifies and curve. Delete /Game/_AnimBenchTest afterwards (don't save it).
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import os
 import sys

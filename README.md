@@ -6,7 +6,11 @@ AnimBench gives every animation its own asset and its own tab: the character, it
 
 - Works with any skeletal mesh and skeleton. Uses the Control Rig made for your character, or a basic FK rig that works on anything.
 - The Control Rig is always a layer, so you can adjust existing animations instead of starting over.
-- Box select, undo and redo, auto-key, Sequencer's curve editor.
+- Create Control Rig: makes a rig (FK, IK arms and legs, a Backwards Solve) for a skeleton that has none.
+- Box select, undo and redo, auto-key, Sequencer's curve editor, Key Pose, copy, paste and mirror poses, a Pose Library and a tween slider.
+- Onion skin, trajectories and preview attachments (props on sockets).
+- Notifies, sync markers and montage sections on the timeline; export to an Animation Sequence and Montage, with checks before export.
+- Paired animations: two characters on one timeline, Match to Other Character, one exported animation per character in a shared space.
 - Python scripting through `unreal.AnimBenchEditorLibrary`.
 - Script tools for the animation assets you already have: foot sync markers, move speed and footstep notifies on Animation Sequences, building Blend Spaces, and montage slots, virtual bones and blend profiles on Skeletons.
 - Editor only: nothing is added to your packaged game except the animations you export.
@@ -23,6 +27,16 @@ Unreal Engine 5.8, Windows.
 
 The full manual is in [Documentation/AnimBench_User_Manual.md](Documentation/AnimBench_User_Manual.md). Python examples are in [Documentation/Python](Documentation/Python).
 
+## Building from source
+
+Clone this repository into the `Plugins` folder of a C++ Unreal Engine 5.8 project (`YourProject/Plugins/AnimBench`) and build the project's editor target, or package the plugin on its own:
+
+```
+RunUAT.bat BuildPlugin -Plugin="<path>/AnimBench/AnimBench.uplugin" -Package="<output folder>" -TargetPlatforms=Win64 -StrictIncludes
+```
+
+Notes for working on the code are in [Docs/Development.md](Docs/Development.md); the test scripts and how to run them are in [Docs/Tests](Docs/Tests/README.md).
+
 ## License
 
-© 2026 Job Studios. All rights reserved. See [LICENSE](LICENSE).
+© 2026 Job Studios. Released under the MIT License; see [LICENSE](LICENSE).

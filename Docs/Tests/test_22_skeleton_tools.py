@@ -1,13 +1,13 @@
 # AnimBench test for issue #22 (Skeleton tools). Internal, not shipped.
 #
-# Run with Tools > Execute Python Script. It copies the UE5 and UE4 Mannequin skeletons into /Game/_AnimBenchTest/Skeleton (nothing is
+# Run with Tools > Execute Python Script. It copies the UE5 Mannequin skeleton and the UE4 one (engine content) into /Game/_AnimBenchTest/Skeleton (nothing is
 # saved, the originals are not touched), runs every check, shows the results in a dialog, and leaves the UE5 copy open so you can see
 # the virtual bones (skeleton tree) and the slot (Window > Anim Slot Manager). Delete /Game/_AnimBenchTest afterwards (don't save it).
 #
 # Python cannot point a mesh at a copied skeleton, so the AnimBench part (Montage Slot list, no FK controls on VB bones) is a hand step:
 # see the test comment on issue #22.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import os
 import sys
@@ -22,7 +22,7 @@ K = unreal.AnimBenchSkeletonLibrary
 R = abtest.Results("AnimBench #22: Skeleton tools")
 source = unreal.load_asset("/Game/Characters/Mannequins/Meshes/SK_Mannequin")
 skel = abtest.copy("/Game/Characters/Mannequins/Meshes/SK_Mannequin", FOLDER, "SK_Test")
-ue4 = abtest.copy("/Game/A_Surface_Footstep/Mannequin/Character/Mesh/UE4_Mannequin_Skeleton", FOLDER, "SK_UE4Test")
+ue4 = abtest.copy("/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP_Skeleton", FOLDER, "SK_UE4Test")
 
 
 def slots(s):

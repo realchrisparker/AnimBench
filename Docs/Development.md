@@ -1,6 +1,6 @@
 # AnimBench: development notes
 
-Internal. Not shipped (see `Config/FilterPlugin.ini`): buyers get `README.md`, `LICENSE` and `Documentation/`.
+Notes for working on the code. `Docs/` is not packaged with the plugin (see `Config/FilterPlugin.ini`): the packaged plugin has `README.md`, `LICENSE` and `Documentation/`.
 
 ## Where things are
 
@@ -8,22 +8,24 @@ Internal. Not shipped (see `Config/FilterPlugin.ini`): buyers get `README.md`, `
 - `Source/AnimBenchScripting`: the scripting libraries for Animation Sequences, Blend Spaces and Skeletons (issues #18, #19, #21, #22) and their Content Browser right-click > AnimBench menu (#38). Editor type; depends on `AnimBenchAuthoring` for `LogAnimBench`, the shared dialogs (`AnimBenchEditorDialogs.h`) and the foot analysis (`AnimBenchFootAnalysis.h`), which the Timing menu uses too.
 - `Documentation/`: the user manual and the Python examples. Shipped.
 - `Docs/Tests/`: test scripts for the scripting tools (`test_19_...`, `test_20_...`, `test_21_...`, `test_22_...`, `test_34_...`, `test_38_39_...`, `test_40_...`; the ones that use an AnimBench tab run in steps over editor ticks with `abtest.run_steps`). Run one with Tools > Execute Python Script; each copies what it needs into `/Game/_AnimBenchTest`, shows PASS / FAIL in a dialog, and changes nothing outside that folder. `run_all.ps1` (or `run_all.py` in the editor) runs them all and writes one summary (#30); see [Tests/README.md](Tests/README.md). Run it before every zip.
-- `Docs/build_manual_pdf.py`: builds the manual's PDF from the Markdown (with its images from `Documentation/Images`) into `Documentation/AnimBench_User_Manual.pdf`, which ships, and a copy in `Distribution\Plugins\AnimBench\Documents`. Rerun it after changing the manual.
-- `Docs/`: internal notes. [Features.md](Features.md) is the ranked plan and the record of what was checked; [Phase0_Notes.md](Phase0_Notes.md) and [Phase1_Notes.md](Phase1_Notes.md) are the spike notes.
-- Issues and the project board: GitHub `realchrisparker/AnimBench`, project "AnimBench".
+- `Docs/build_manual_pdf.py`: builds the manual's PDF from the Markdown (with its images from `Documentation/Images`) into `Documentation/AnimBench_User_Manual.pdf`, which ships in the packaged plugin. The PDF is not kept in git: build it before packaging. Needs Python with `markdown`, `pypdf` and `reportlab`, and Microsoft Edge or Chrome.
+- Plans and decisions are in the GitHub issues and the "AnimBench" project board.
 
 ## Naming
 
 - Brand and plugin: `AnimBench` (one word everywhere; "Anim Bench" only in listing text and tags, for search).
 - Class prefix: `AB`.
-- Modules: `AnimBenchAuthoring` (authoring) and `AnimBenchScripting` (scripting tools). Scripting libraries are `UAnimBench<Kind>Library`, Python `unreal.AnimBench<Kind>Library`, Blueprint category `AnimBench|<Kind>`; function names copied from Apex Meridian are kept (rules in issue #18).
+- Modules: `AnimBenchAuthoring` (authoring) and `AnimBenchScripting` (scripting tools). Scripting libraries are `UAnimBench<Kind>Library`, Python `unreal.AnimBench<Kind>Library`, Blueprint category `AnimBench|<Kind>` (naming rules in issue #18).
 - Authoring asset: `UAnimBenchSequence`, shown as "AnimBench Sequence".
 - Blueprint and Python category root: `AnimBench|...`.
 - Log category: `LogAnimBench`.
 
 ## Building a release
 
-Steps are in `E:\Unreal\Games\Distribution\Plugins\AnimBench\Documents\Plugin Build.txt`. In short: `RunUAT BuildPlugin -StrictIncludes -TargetPlatforms=Win64` into `Distribution\Plugins\AnimBench\Zips`, then zip without `Intermediate`. Expect zero AnimBench warnings.
+1. Run the tests (editor closed): `powershell -ExecutionPolicy Bypass -File Docs\Tests\run_all.ps1`. It must end with `RESULT: PASS`.
+2. Build the manual PDF: `python Docs/build_manual_pdf.py`.
+3. Package: `RunUAT.bat BuildPlugin -Plugin="<path>/AnimBench.uplugin" -Package="<output>/AnimBench" -TargetPlatforms=Win64 -StrictIncludes`. Expect zero AnimBench warnings.
+4. Delete `<output>/AnimBench/Intermediate`, then zip the `AnimBench` folder as `AnimBench_<VersionName>_UE5.8_Win64.zip` (VersionName is in `AnimBench.uplugin`).
 
 ## Two characters (#34)
 
@@ -38,4 +40,7 @@ Steps are in `E:\Unreal\Games\Distribution\Plugins\AnimBench\Documents\Plugin Bu
 
 ## Engine
 
-UE 5.8, Win64 only for version 1. The code copies two private engine routines (adding the Control Rig track, activating the edit mode); see "Places that depend on engine internals" in [Phase0_Notes.md](Phase0_Notes.md) and rank 30 in [Features.md](Features.md).
+UE 5.8, Win64 only for version 1. Two places repeat the steps of private engine code, using public API only, so an engine upgrade can break them (issue #29):
+
+- `FAnimBenchToolkit::AddControlRigTrack` follows a private static function in `ControlRigParameterTrackEditor.cpp` (create the track, create the rig instance, bind it to the mesh, initialize, create the section).
+- `FAnimBenchToolkit::ActivateControlRigEditMode` mirrors `FControlRigParameterTrackEditor::GetEditMode(true)`.

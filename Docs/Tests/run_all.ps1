@@ -6,7 +6,7 @@
 # Close the editor first (it must not have the project open). Starts the editor with run_all.py, waits for it to quit, prints
 # <Project>/Saved/AnimBenchTests/summary.txt, removes the test folder (Content/_AnimBenchTest) and exits with 0 when everything passed.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 [CmdletBinding(PositionalBinding = $false)]
 param(

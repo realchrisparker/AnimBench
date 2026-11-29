@@ -9,7 +9,7 @@
 #     lint_anim_folder report them.
 # It takes a minute, then shows the results. Delete /Game/_AnimBenchTest afterwards (don't save).
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import os
 import re
@@ -22,7 +22,6 @@ import abtest  # noqa: E402
 SHOW_DIALOG = True
 ANIMS = "/Game/Characters/Mannequins/Anims/Unarmed"
 MESH = "/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"
-OTHER_SKELETON_ANIM = "/Game/Finisher_Animations/Animations/Counter/A_Counter_1"  # the UE4 Mannequin skeleton
 FOLDER = abtest.fresh_folder("/Game/_AnimBenchTest/Checks")
 ABL = unreal.AnimBenchEditorLibrary
 REP = unreal.AnimBenchReportLibrary
@@ -32,6 +31,16 @@ editors = unreal.get_editor_subsystem(unreal.AssetEditorSubsystem)
 SEQ = FOLDER + "/AB_Checks"
 SEV = unreal.AnimBenchCheckSeverity
 S = {}
+
+
+def other_skeleton_anim():
+    """An animation on another skeleton: a copy of the Mannequin's skeleton (a separate skeleton asset) and an empty animation on it."""
+    if "other" not in S:
+        skeleton = lib.duplicate_asset("/Game/Characters/Mannequins/Meshes/SK_Mannequin", FOLDER + "/SK_OtherSkeleton")
+        factory = unreal.AnimSequenceFactory()
+        factory.set_editor_property("target_skeleton", skeleton)
+        S["other"] = unreal.AssetToolsHelpers.get_asset_tools().create_asset("A_OtherSkeleton", FOLDER, unreal.AnimSequence, factory)
+    return S["other"]
 
 
 def seq():
@@ -112,7 +121,7 @@ def montage_slot():
 
 def additive():
     set_export(additive_anim_type=unreal.AdditiveAnimationType.AAT_LOCAL_SPACE_BASE, base_pose_type=unreal.AdditiveBasePoseType.ABPT_ANIM_FRAME,
-               base_pose_animation=unreal.load_asset(OTHER_SKELETON_ANIM), base_pose_frame=0)
+               base_pose_animation=other_skeleton_anim(), base_pose_frame=0)
     results = ABL.check_export(seq())
     R.check("AdditiveBasePose: a base clip on another skeleton is an error", found(results, "AdditiveBasePose", SEV.ERROR), describe(results))
     set_export(base_pose_animation=unreal.load_asset(FOLDER + "/MF_Walk"), base_pose_frame=9999)
@@ -208,7 +217,7 @@ def assets_check():
     walk = REP.check_anim_assets([unreal.load_asset(FOLDER + "/MF_Walk")])
     R.check("Asset check: Epic's walk has no stretched bones (it is a few percent off the reference pose, but steadily)",
             not found(walk, "StretchedBones", SEV.WARNING), describe(walk))
-    other = unreal.load_asset(OTHER_SKELETON_ANIM).get_editor_property("skeleton")
+    other = other_skeleton_anim().get_editor_property("skeleton")
     results = REP.check_anim_assets([notified], other)
     R.check("Asset check: the wrong skeleton is an error when an expected one is given", found(results, "WrongSkeleton", SEV.ERROR), describe(results))
     lines = REP.lint_anim_folder(FOLDER, None, True)

@@ -1,13 +1,13 @@
-# Builds the PDF of the AnimBench user manual from Documentation/AnimBench_User_Manual.md. Internal, not shipped.
+# Builds the PDF of the AnimBench user manual from Documentation/AnimBench_User_Manual.md. Not packaged with the plugin.
 #
 #   python Docs/build_manual_pdf.py [output.pdf ...]
 #
-# By default it writes Documentation/AnimBench_User_Manual.pdf (shipped with the plugin) and a copy in
-# E:/Unreal/Games/Distribution/Plugins/AnimBench/Documents. Images the manual shows (Documentation/Images) are put into the PDF. Needs Python with the
+# By default it writes Documentation/AnimBench_User_Manual.pdf, which is packaged with the plugin (it is not kept in git). Give one or
+# more paths to write it there instead. Images the manual shows (Documentation/Images) are put into the PDF. Needs Python with the
 # "markdown", "pypdf" and "reportlab" packages, and Microsoft Edge (or Chrome) to print the page. The Markdown file stays the
 # source of truth: rebuild the PDF after changing it.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import base64
 import html
@@ -26,9 +26,8 @@ from reportlab.pdfgen import canvas
 
 PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(PLUGIN, "Documentation", "AnimBench_User_Manual.md")
-# The PDF ships with the plugin (Documentation/ is packaged, see Config/FilterPlugin.ini); a copy goes next to the web manual.
-OUTPUTS = sys.argv[1:] or [os.path.join(PLUGIN, "Documentation", "AnimBench_User_Manual.pdf"),
-                           r"E:\Unreal\Games\Distribution\Plugins\AnimBench\Documents\AnimBench_User_Manual.pdf"]
+# The PDF ships with the plugin (Documentation/ is packaged, see Config/FilterPlugin.ini).
+OUTPUTS = sys.argv[1:] or [os.path.join(PLUGIN, "Documentation", "AnimBench_User_Manual.pdf")]
 BROWSERS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
 

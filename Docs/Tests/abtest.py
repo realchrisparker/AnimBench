@@ -1,6 +1,6 @@
 # Shared helpers for the AnimBench test scripts in this folder (internal, not shipped).
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import unreal
 

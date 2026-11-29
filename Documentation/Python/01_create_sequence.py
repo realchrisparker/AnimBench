@@ -3,7 +3,7 @@
 # Run in the Unreal Editor with Tools > Execute Python Script (the Python Editor Script Plugin must be enabled).
 # Edit the three paths below first.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import unreal
 

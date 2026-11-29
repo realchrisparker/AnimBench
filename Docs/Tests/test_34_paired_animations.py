@@ -14,7 +14,7 @@
 #     walks; on CR_Mannequin_Body through the hand's IK control once the arm is switched to IK.
 # It takes about a minute, then shows the results. Delete /Game/_AnimBenchTest afterwards.
 #
-# AnimBench - Copyright (c) 2026 Job Studios. All rights reserved.
+# AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
 
 import math
 import os
