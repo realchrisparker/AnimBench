@@ -15,13 +15,14 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 7. [Animating on top of an existing animation](#7-animating-on-top-of-an-existing-animation)
 8. [Notifies, sync markers and montage sections](#8-notifies-sync-markers-and-montage-sections)
 9. [Exporting to an Animation Sequence](#9-exporting-to-an-animation-sequence)
-10. [Undo, saving and reopening](#10-undo-saving-and-reopening)
-11. [Project settings](#11-project-settings)
-12. [Python scripting](#12-python-scripting)
-13. [Scripting tools: sequences, blend spaces and skeletons](#13-scripting-tools-sequences-blend-spaces-and-skeletons)
-14. [Packaging your game](#14-packaging-your-game)
-15. [Troubleshooting](#15-troubleshooting)
-16. [Known limitations](#16-known-limitations)
+10. [Paired animations: two characters](#10-paired-animations-two-characters)
+11. [Undo, saving and reopening](#11-undo-saving-and-reopening)
+12. [Project settings](#12-project-settings)
+13. [Python scripting](#13-python-scripting)
+14. [Scripting tools: sequences, blend spaces and skeletons](#14-scripting-tools-sequences-blend-spaces-and-skeletons)
+15. [Packaging your game](#15-packaging-your-game)
+16. [Troubleshooting](#16-troubleshooting)
+17. [Known limitations](#17-known-limitations)
 
 ## 1. Requirements
 
@@ -35,7 +36,7 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 
 **From a zip:** unzip it so that the `AnimBench` folder sits in your project's `Plugins` folder (`YourProject/Plugins/AnimBench/AnimBench.uplugin`), then open the project. If the plugin is not on yet, turn it on in **Edit > Plugins**.
 
-AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#14-packaging-your-game)).
+AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#15-packaging-your-game)).
 
 ## 3. Quick start
 
@@ -162,7 +163,7 @@ A skeleton whose hands and feet are not named that way gets FK controls only; th
 Many skeletons have bones that are not meant to be posed by hand: IK targets, twist bones, weapon and attach points. On the Basic FK rig their controls clutter the viewport and the timeline, so AnimBench hides them. A hidden control is also switched off: its bone follows the animation underneath, and it cannot be keyed.
 
 - To show them, tick **Show Helper Controls** in the Details panel (it appears while the Basic FK rig is used). Untick it to hide them again. Either way it is one undoable step, and keys you made on helper controls come back when they are shown.
-- A bone is a helper when its name matches **Project Settings > Plugins > AnimBench > Helper Bone Patterns**, or when the Preview Mesh does not skin it (no vertex is weighted to it, as with weapon, prop and attach bones), whatever its name (see [section 11](#11-project-settings)). Posing an unskinned bone changes nothing you can see on that mesh.
+- A bone is a helper when its name matches **Project Settings > Plugins > AnimBench > Helper Bone Patterns**, or when the Preview Mesh does not skin it (no vertex is weighted to it, as with weapon, prop and attach bones), whatever its name (see [section 12](#12-project-settings)). Posing an unskinned bone changes nothing you can see on that mesh.
 - A bone is only treated as a helper when every bone below it is one too, so a helper bone with posable children (for example an unskinned root, or a face attach bone) stays visible.
 - For example, Paragon's TwinBlast hides 90 of its 204 bone controls: 33 by name and 57 unskinned (its ultimate-weapon bones, collar flaps and dog tag). A line from a visible bone to its first hidden child is still drawn by Unreal's FK display.
 
@@ -362,7 +363,7 @@ Double-click a line to move the playhead to its frame. To run the checks without
 | Stretched Bones | Warning | Location keys on a bone's FK control that change its length by more than 1%, usually a slip with the move tool. |
 | Past The End | Warning | Notifies, sync markers or montage sections outside the playback range: they are not exported. |
 
-Each check can be made an error, a warning or turned off, and the thresholds changed, in **Project Settings > AnimBench > Export Checks** ([section 11](#11-project-settings)). There you can also turn the checks off for Export altogether.
+Each check can be made an error, a warning or turned off, and the thresholds changed, in **Project Settings > AnimBench > Export Checks** ([section 12](#12-project-settings)). There you can also turn the checks off for Export altogether.
 
 ### Export settings
 
@@ -383,14 +384,68 @@ The Montage is named after the exported animation with Epic's `AM_` prefix (`AS_
 
 Save the Montage together with the animation.
 
-## 10. Undo, saving and reopening
+## 10. Paired animations: two characters
 
-- Undo and redo (Ctrl+Z, Ctrl+Y) work for posing, keys, timeline edits, animation clips, and changing the Preview Mesh or the Control Rig. The character in the viewport follows undo and redo.
+Grapples, tackles, throws, takedowns, finishers, carries: moves where two characters touch. They have to be animated together, on one timeline, so that a hand lands on a shoulder on exactly the right frame. An AnimBench Sequence can hold **two characters** for this. Both are posed in one viewport and keyed on one timeline, and Export writes **one animation per character**, in one shared space: put both characters on the same spot in your game, play both animations together, and they line up as they did in AnimBench.
+
+### Adding the second character
+
+In the **Details** panel, under **Character**, click **Add Second Character**. The second character appears in front of the first one, facing it, with the same mesh to start with. The Details panel now has:
+
+- **Character:** the first character, with a **Role Name** (Attacker by default).
+- **Second Character:** its **Role Name** (Victim by default), **Preview Mesh**, **Control Rig** and **Show Helper Controls** (the same as the first character's), and:
+  - **Start Location:** where it stands, in cm, from the first character. The first character faces +Y (the way the UE5 Mannequin is modelled), so +Y is in front of it.
+  - **Start Yaw:** which way it faces, in degrees turned from the first character's facing. 180 faces the first character.
+  - **Enable Root Motion:** Export's Enable Root Motion for this character's animation (see below).
+  - **Remove Second Character:** removes it, with its tracks and keys.
+
+Each character can have its own mesh and rig; the two can even use different skeletons. Changing a mesh or rig works as it does for one character, with the same questions before keys are lost. Everything here is undoable.
+
+**How it stays lined up.** Each character's mesh stays at the world origin (Control Rig draws its controls correctly only there), and the second character's placement lives in its root bone: in its animation clips' root offset, or in keys on its rig's top control (root_CONTROL on the Basic FK rig, global_ctrl on CR_Mannequin_Body). So the controls are drawn right on each mesh, and the exported root bone carries the offset from the shared origin. Changing Start Location or Start Yaw moves the character with all its keys and clips.
+
+### Working with two characters
+
+- **The timeline** has a row per character (named after its role), each with its own Control Rig track, Animation track and timing tracks.
+- **The active character.** Toolbar tools act on one character: the one picked in the **character picker** on the toolbar (it shows the role name, for example **Attacker**). Selecting a control in the viewport makes its character the active one. The active character is the one that Base Animation, Key Pose, the Pose menu, the tween slider, the Pose Library and the Timing menu act on.
+- **Frame Character** frames both characters. **Onion skin** shows ghosts of both, and **trajectories** draw the selected controls of either.
+- **Base Animation** on the second character starts where it stands, and its root travel turns with it. In a pair, both characters' clips play their root travel, even when the animation has Force Root Lock on, so you see them move the way the exported animations will.
+- **Notifies, sync markers and montage sections:** add their tracks on a character's row (the **+** button of its row in the timeline). They go into that character's animation: the Victim's hit-react notify goes into the Victim's animation.
+- **One playback range** for both. Base Animation and Fit to Clips cover both characters' clips.
+- **Preview attachments** (weapons and props) are shown on the first character.
+
+### Match to Other Character: making them touch
+
+**Match**, on the toolbar next to the character picker, puts a control of one character exactly on a control of the other at the playhead, and keys it: a hand on a shoulder, a hand around a neck, a foot on a back.
+
+1. Click the control to reach (the Attacker's chest, say).
+2. **Ctrl+click** the control to move (the Victim's hand). The control clicked last moves, and its character becomes the active one.
+3. Click **Match**. A message says what was matched.
+
+- **On the Basic FK rig** a bone can't move away from its parent without stretching, so Match bends the two bones above it to reach, in the plane they bend in now: the upper arm and forearm for a hand, the thigh and calf for a foot. The root and the pelvis move to the target instead.
+- **On other rigs** the control itself is put on the target, so pick an IK control for a hand or a foot (`hand_r_ik_ctrl` on CR_Mannequin_Body). CR_Mannequin_Body's arms are in FK until their switch is keyed to IK (`arm_r_fk_ik_switch` under the Victim's rig track); until then Match says the control did not get there.
+- **Out of reach:** the limb reaches as far as it goes without stretching, and the message says how far away it still is. Move the characters closer, or move the body first (match the pelvis), then the hand.
+- The small menu next to Match has **Match Rotation Too** (also turn the control the way the target is turned; off, only its location is matched) and **Keep Matched Over the Selection Range**. That keys the match on every frame of the timeline's selection range (in the timeline press **I** on the first frame and **O** on the last), so the contact holds while both characters move: a hand stays on a shoulder through a walk.
+
+Each Match is one undo step. The keys are ordinary keys: edit them, or pose around them, as you like.
+
+### Exporting a pair
+
+Click **Export** and pick a name, for example `AS_Takedown`. Export writes one animation per character, named after the role: `AS_Takedown_Attacker` and `AS_Takedown_Victim`, plus `AM_Takedown_Attacker` and `AM_Takedown_Victim` when **Also Export a Montage** is on.
+
+- The export settings are shared by both characters, except **Enable Root Motion**: the first character uses Export's own setting, the second its **Enable Root Motion** in the Second Character section. A victim who is thrown usually needs root motion even when the attacker's animation does not.
+- The checks before exporting run for both characters; each line names its character, for example `AB_Takedown [Victim]`.
+- **In your game,** put both characters on the same spot (the same location and rotation) and start both animations on the same frame. How you trigger and align them (Montages, Motion Warping, Epic's Contextual Animation plugin) is up to your game.
+
+Version 1 holds at most two characters, and it does not write a Contextual Animation Scene asset.
+
+## 11. Undo, saving and reopening
+
+- Undo and redo (Ctrl+Z, Ctrl+Y) work for posing, keys, timeline edits, animation clips, changing the Preview Mesh or the Control Rig, and adding, placing or removing a second character. The characters in the viewport follow undo and redo.
 - The tab title shows an asterisk (*) when the asset has unsaved changes. Save with Ctrl+S or the save button in the toolbar.
 - Closing the tab does not ask to save; the editor lists unsaved assets when you quit, as for every asset in Unreal.
-- Everything is stored in the AnimBench Sequence asset: the mesh, the rig, keys, animation clips and timeline settings. Reopen it any time to keep working.
+- Everything is stored in the AnimBench Sequence asset: the meshes, the rigs, keys, animation clips and timeline settings. Reopen it any time to keep working.
 
-## 11. Project settings
+## 12. Project settings
 
 **Project Settings > Plugins > AnimBench** has these settings:
 
@@ -410,7 +465,7 @@ Save the Montage together with the animation.
 
 The two defaults for new assets are optional. When they are empty, new assets start without a mesh and you pick one in the Details panel. The settings are saved to `Config/DefaultAnimBench.ini`, so they can be shared with your team through source control.
 
-## 12. Python scripting
+## 13. Python scripting
 
 AnimBench can be driven from editor Python (and from Editor Utility Blueprints) through `unreal.AnimBenchEditorLibrary`. The **Python Editor Script Plugin** must be enabled in your project; blank projects do not have it on by default.
 
@@ -446,6 +501,20 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `add_foot_sync_markers(sequence, left_foot="", right_foot="")`, `add_footstep_notifies(sequence, notify_class)`, `measure_move_speed(sequence)` | Same as the Timing menu. Empty foot names use the skeleton's foot bones. The first two return how many they added (-1 when they could not run); `measure_move_speed` returns `(velocity, speed, direction)` or `None`. The tab must be open. |
 | `add_preview_attachment(sequence, mesh, attach_to, location, rotation, scale)`, `clear_preview_attachments(sequence)` | Add an entry to Preview Attachments, or remove them all. Undoable. |
 | `get_shown_preview_attachments(sequence)` | What the open tab shows on the character, as `"Mesh@Socket"`. |
+| `export_animations(sequence, package_name)` | Same as the Export button without its Save dialog: exports to `package_name` (for example `/Game/Anims/AS_Takedown`), creating or replacing the asset (and the Montage). A paired animation exports one per character, `AS_Takedown_Attacker` and `AS_Takedown_Victim`. The export checks run first. Returns the exported animations. |
+| `remove_animation_clips(sequence)` | Same as Base Animation > Remove Animation Clips. Undoable. |
+
+**Paired animations** ([chapter 10](#10-paired-animations-two-characters)). The functions above that act on "the character" (setting the mesh, rig, base animation, keying, poses, the Timing menu, `get_control_rig`, `export_to_anim_sequence`) take an optional `role`: the character's Role Name. Left out, they act on the first character, so scripts written for one character keep working. For example `set_base_animation(sequence, walk, role="Victim")`. These are for the pair itself:
+
+| Function | What it does |
+| --- | --- |
+| `add_second_character(sequence, mesh=None, role_name="")` | Same as Add Second Character: `mesh` empty uses the first character's mesh, `role_name` empty is Victim. Undoable. |
+| `remove_second_character(sequence)` | Same as Remove Second Character. The tab must be open. Undoable. |
+| `set_role_placement(sequence, role, location, yaw)` | The second character's Start Location (cm) and Start Yaw (degrees); its keys and clips move with it. The tab must be open. Undoable. |
+| `set_role_name(sequence, role, new_name)`, `get_role_names(sequence)` | Rename a character, and the role names, first character first. |
+| `set_role_root_motion(sequence, role, enable)` | Enable Root Motion for one character's export. Undoable. |
+| `set_active_role(sequence, role)`, `get_active_role(sequence)` | The toolbar's character picker. |
+| `match_to_other_character(sequence, control, target, match_rotation=False, start_frame=-1, end_frame=-1, role=None)` | Same as the Match button: keys `role`'s `control` so it lands on the other character's `target` (a control or a bone), at the playhead, or on every frame from `start_frame` to `end_frame`. The tab must be open. Undoable. The Output Log says when it could not reach. |
 
 The export settings are the sequence's `export_settings` property:
 
@@ -476,11 +545,12 @@ The `Documentation/Python` folder of the plugin has complete examples:
 - `01_create_sequence.py`: create an AnimBench Sequence for a mesh, give it the best-fitting rig, and open it.
 - `02_key_a_control.py`: key a control's rotation at two frames.
 - `03_batch_export.py`: export every AnimBench Sequence in a folder to an Animation Sequence next to it.
-- `04_prepare_locomotion_clips.py`, `05_build_locomotion_blend_space.py`, `06_set_up_skeleton.py`: the scripting tools of [section 13](#13-scripting-tools-sequences-blend-spaces-and-skeletons).
+- `04_prepare_locomotion_clips.py`, `05_build_locomotion_blend_space.py`, `06_set_up_skeleton.py`: the scripting tools of [section 14](#14-scripting-tools-sequences-blend-spaces-and-skeletons).
+- `07_paired_animation.py`: set up a takedown with two characters, give each its own animation and export both.
 
 Run them with **Tools > Execute Python Script**, or paste them into the Output Log with the command box set to **Python**. Edit the paths at the top of each file first.
 
-## 13. Scripting tools: sequences, blend spaces and skeletons
+## 14. Scripting tools: sequences, blend spaces and skeletons
 
 Besides AnimBench Sequences, AnimBench has script functions for the animation assets you already have: Animation Sequences, Blend Spaces and Skeletons, and checks for common mistakes in them ([Checking animations](#checking-animations)). They do jobs that otherwise mean clicking through each asset by hand, and that Unreal's own Python API cannot do. Call them from editor Python or from Editor Utility Blueprints (category **AnimBench**).
 
@@ -604,7 +674,7 @@ The checks Export runs also work on animations you already have: bought packs, r
 
 Real bones cannot be added, removed or moved: they come from the mesh, which is made in a 3D package.
 
-## 14. Packaging your game
+## 15. Packaging your game
 
 AnimBench is an editor-only plugin. When you cook or package your project:
 
@@ -613,7 +683,7 @@ AnimBench is an editor-only plugin. When you cook or package your project:
 
 Keep the plugin enabled in the project. It does not add code or content to your game.
 
-## 15. Troubleshooting
+## 16. Troubleshooting
 
 **The viewport says "No character yet" or that the Preview Mesh could not be loaded.**
 Pick a Preview Mesh in the Details panel. If the mesh was moved or deleted, pick it again from its new place.
@@ -636,10 +706,10 @@ Check that auto-key is on in the timeline toolbar. AnimBench turns it on when th
 **After switching to a mesh with a different skeleton, my keys are gone.**
 A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
 
-## 16. Known limitations
+## 17. Known limitations
 
 - Unreal Engine 5.8, Windows only.
-- One character per AnimBench Sequence.
+- At most two characters per AnimBench Sequence (a paired animation, see [chapter 10](#10-paired-animations-two-characters)). AnimBench does not write a Contextual Animation Scene asset for a pair. Contacts are made with Match to Other Character, which keys them; there are no live constraints that keep following the other character when it changes later (match again after changing it).
 - Epic's Anim Layers panel does not work with AnimBench Sequences (it is built for Level Sequences). Use the Animation track under the rig instead (see [section 7](#7-animating-on-top-of-an-existing-animation)).
 - Exporting is not an undo step.
 - Notifies do not play while you scrub or play the timeline in AnimBench (no sounds or effects); they show as items on the Notifies track and fire in the exported animation.

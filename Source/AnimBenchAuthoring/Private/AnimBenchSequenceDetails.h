@@ -22,7 +22,13 @@ public:
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override;
 
 private:
-	static TSharedRef<SWidget> MakeRigMenu(TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence);
+	static TSharedRef<SWidget> MakeRigMenu(TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence, int32 Role);
+	/** A character's rows: Preview Mesh, Control Rig (and Create Control Rig), Show Helper Controls. */
+	static void AddRoleRows(IDetailLayoutBuilder& DetailBuilder, class IDetailCategoryBuilder& Category, TWeakPtr<FAnimBenchToolkit> WeakToolkit,
+		TWeakObjectPtr<UAnimBenchSequence> WeakSequence, int32 Role);
+	/** Paired animations: the Role Name row, and for the second character its placement and root motion rows and the Remove button. */
+	static void AddRoleNameRow(class IDetailCategoryBuilder& Category, TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence, int32 Role);
+	static void AddPlacementRows(class IDetailCategoryBuilder& Category, TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence, int32 Role);
 	/** The Playback rows: the playback range in frames (the export range), Fit to Clips / Fit to Keys, and Loop Playback. */
 	static void AddPlaybackCategory(IDetailLayoutBuilder& DetailBuilder, TWeakPtr<FAnimBenchToolkit> WeakToolkit, TWeakObjectPtr<UAnimBenchSequence> WeakSequence);
 

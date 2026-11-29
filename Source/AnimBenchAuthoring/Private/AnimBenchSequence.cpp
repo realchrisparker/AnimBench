@@ -13,6 +13,7 @@
 #include "Engine/SkeletalMeshSocket.h"
 #include "GameFramework/Actor.h"
 #include "MovieScene.h"
+#include "Sections/MovieSceneSkeletalAnimationSection.h"
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "Tracks/MovieScene3DTransformTrack.h"
 #include "Tracks/MovieSceneSkeletalAnimationTrack.h"
@@ -105,7 +106,135 @@ TArray<FString> UAnimBenchSequence::GetMontageSlotOptions() const
 	return Options;
 }
 
-bool UAnimBenchSequence::CanUseAsBaseAnimation(const FAssetData& Animation) const
+FName UAnimBenchSequence::GetRoleName(int32 Role) const
+{
+	if (Role > 0 && OtherRoles.IsValidIndex(Role - 1))
+	{
+		return OtherRoles[Role - 1].RoleName.IsNone() ? FName(*FString::Printf(TEXT("Role%d"), Role + 1)) : OtherRoles[Role - 1].RoleName;
+	}
+	return FirstRoleName.IsNone() ? FName(TEXT("Attacker")) : FirstRoleName;
+}
+
+TSoftObjectPtr<USkeletalMesh>& UAnimBenchSequence::RoleMesh(int32 Role)
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].PreviewMesh : PreviewMesh;
+}
+
+const TSoftObjectPtr<USkeletalMesh>& UAnimBenchSequence::RoleMesh(int32 Role) const
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].PreviewMesh : PreviewMesh;
+}
+
+FControlRigAssetSoftReference& UAnimBenchSequence::RoleControlRig(int32 Role)
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].ControlRig : ControlRig;
+}
+
+const FControlRigAssetSoftReference& UAnimBenchSequence::RoleControlRig(int32 Role) const
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].ControlRig : ControlRig;
+}
+
+bool& UAnimBenchSequence::RoleShowHelperControls(int32 Role)
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].bShowHelperControls : bShowHelperControls;
+}
+
+TSoftObjectPtr<USkeleton>& UAnimBenchSequence::RoleRigSkeleton(int32 Role)
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].RigSkeleton : RigSkeleton;
+}
+
+FGuid& UAnimBenchSequence::RoleBindingId(int32 Role)
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].BindingId : CharacterBindingId;
+}
+
+const FGuid& UAnimBenchSequence::RoleBindingId(int32 Role) const
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].BindingId : CharacterBindingId;
+}
+
+FTransform UAnimBenchSequence::GetRolePlacement(int32 Role) const
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].GetPlacement() : FTransform::Identity;
+}
+
+bool UAnimBenchSequence::GetRoleEnableRootMotion(int32 Role) const
+{
+	return Role > 0 && OtherRoles.IsValidIndex(Role - 1) ? OtherRoles[Role - 1].bEnableRootMotion : ExportSettings.bEnableRootMotion;
+}
+
+int32 UAnimBenchSequence::FindRoleByBinding(const FGuid& BindingId) const
+{
+	for (int32 Role = 0; BindingId.IsValid() && Role < GetNumRoles(); ++Role)
+	{
+		if (RoleBindingId(Role) == BindingId)
+		{
+			return Role;
+		}
+	}
+	return INDEX_NONE;
+}
+
+int32 UAnimBenchSequence::FindRoleByName(FName RoleName) const
+{
+	if (RoleName.IsNone())
+	{
+		return 0;
+	}
+	for (int32 Role = 0; Role < GetNumRoles(); ++Role)
+	{
+		if (GetRoleName(Role).IsEqual(RoleName, ENameCase::IgnoreCase))
+		{
+			return Role;
+		}
+	}
+	return INDEX_NONE;
+}
+
+void UAnimBenchSequence::ApplyClipPlacement(int32 Role, bool bPlaced)
+{
+	UMovieSceneSkeletalAnimationTrack* Track = MovieScene && IsValidRole(Role) ? MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(RoleBindingId(Role)) : nullptr;
+	if (!Track)
+	{
+		return;
+	}
+
+	// Any offset puts the clips on Sequencer's root motion path, which plays their root travel even when the animation has Force Root
+	// Lock on. In a pair both characters must play their clips that way, so the first character gets an offset too small to see.
+	FVector Location = FVector::ZeroVector;
+	FRotator Rotation = FRotator::ZeroRotator;
+	if (IsPaired())
+	{
+		const FTransform Placement = bPlaced ? GetRolePlacement(Role) : FTransform::Identity;
+		Location = Placement.GetLocation();
+		Rotation = Placement.Rotator();
+		if (Location.IsNearlyZero(UE_KINDA_SMALL_NUMBER) && Rotation.IsNearlyZero(UE_KINDA_SMALL_NUMBER))
+		{
+			Location = FVector(0.0, 0.0, 0.001);
+		}
+	}
+
+	bool bChanged = false;
+	for (UMovieSceneSection* Section : Track->GetAllSections())
+	{
+		UMovieSceneSkeletalAnimationSection* Clip = Cast<UMovieSceneSkeletalAnimationSection>(Section);
+		if (Clip && (!Clip->StartLocationOffset.Equals(Location, 1e-4) || !Clip->StartRotationOffset.Equals(Rotation, 1e-4)))
+		{
+			Clip->Modify();
+			Clip->StartLocationOffset = Location;
+			Clip->StartRotationOffset = Rotation;
+			bChanged = true;
+		}
+	}
+	if (bChanged)
+	{
+		Track->SetRootMotionsDirty();
+	}
+}
+
+bool UAnimBenchSequence::CanUseAsBaseAnimation(const FAssetData& Animation, int32 Role) const
 {
 	const UClass* Class = Animation.GetClass();
 	if (!Class || !Class->IsChildOf(UAnimSequenceBase::StaticClass()) || Class->IsChildOf(UAnimMontage::StaticClass()))
@@ -120,24 +249,30 @@ bool UAnimBenchSequence::CanUseAsBaseAnimation(const FAssetData& Animation) cons
 		return false;
 	}
 
-	const USkeletalMesh* Mesh = PreviewMesh.LoadSynchronous();
+	const USkeletalMesh* Mesh = RoleMesh(Role).LoadSynchronous();
 	const USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
 	return Skeleton && Skeleton->IsCompatibleForEditor(Animation);
 }
 
-UMovieSceneSection* UAnimBenchSequence::SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError)
+UMovieSceneSection* UAnimBenchSequence::SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError, int32 Role)
 {
 	if (!Animation)
 	{
 		OutError = NSLOCTEXT("AnimBenchSequence", "NoAnimation", "No animation was given.");
 		return nullptr;
 	}
-	if (!MovieScene || !CharacterBindingId.IsValid() || !MovieScene->FindBinding(CharacterBindingId))
+	if (!IsValidRole(Role))
+	{
+		OutError = FText::Format(NSLOCTEXT("AnimBenchSequence", "NoRole", "There is no character {0}."), Role);
+		return nullptr;
+	}
+	const FGuid BindingId = RoleBindingId(Role);
+	if (!MovieScene || !BindingId.IsValid() || !MovieScene->FindBinding(BindingId))
 	{
 		OutError = NSLOCTEXT("AnimBenchSequence", "NoCharacter", "The character has not been set up yet: open the asset in its AnimBench tab once.");
 		return nullptr;
 	}
-	if (!CanUseAsBaseAnimation(FAssetData(Animation)))
+	if (!CanUseAsBaseAnimation(FAssetData(Animation), Role))
 	{
 		OutError = FText::Format(NSLOCTEXT("AnimBenchSequence", "DoesNotFit", "{0} cannot be used: it is not made for the Preview Mesh's skeleton, or it is a Montage or a mesh-space additive animation."), FText::FromString(Animation->GetName()));
 		return nullptr;
@@ -146,10 +281,10 @@ UMovieSceneSection* UAnimBenchSequence::SetBaseAnimation(UAnimSequenceBase* Anim
 	Modify();
 	MovieScene->Modify();
 
-	UMovieSceneSkeletalAnimationTrack* Track = MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(CharacterBindingId);
+	UMovieSceneSkeletalAnimationTrack* Track = MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(BindingId);
 	if (!Track)
 	{
-		Track = MovieScene->AddTrack<UMovieSceneSkeletalAnimationTrack>(CharacterBindingId);
+		Track = MovieScene->AddTrack<UMovieSceneSkeletalAnimationTrack>(BindingId);
 	}
 	Track->Modify();
 	for (UMovieSceneSection* Old : TArray<UMovieSceneSection*>(Track->GetAllSections()))
@@ -164,10 +299,24 @@ UMovieSceneSection* UAnimBenchSequence::SetBaseAnimation(UAnimSequenceBase* Anim
 		return Clip;
 	}
 
-	// The playback range (what Export bakes) ends with the clip, on the nearest whole frame of the timeline.
+	ApplyClipPlacement(Role);
+
+	// The playback range (what Export bakes) ends with the clip, on the nearest whole frame of the timeline. In a pair it ends with the
+	// longest of the characters' clips (one range for both).
 	const FFrameRate TickResolution = MovieScene->GetTickResolution();
 	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
-	const FFrameNumber ClipEnd = Clip->GetExclusiveEndFrame();
+	FFrameNumber ClipEnd = Clip->GetExclusiveEndFrame();
+	for (int32 Other = 0; Other < GetNumRoles(); ++Other)
+	{
+		const UMovieSceneSkeletalAnimationTrack* OtherTrack = Other == Role ? nullptr : MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(RoleBindingId(Other));
+		for (const UMovieSceneSection* OtherClip : OtherTrack ? OtherTrack->GetAllSections() : TArray<UMovieSceneSection*>())
+		{
+			if (OtherClip->HasEndFrame())
+			{
+				ClipEnd = FMath::Max(ClipEnd, OtherClip->GetExclusiveEndFrame());
+			}
+		}
+	}
 	const FFrameNumber EndInFrames = FFrameRate::TransformTime(FFrameTime(ClipEnd), TickResolution, DisplayRate).RoundToFrame();
 	const FFrameNumber End = FMath::Max(FFrameRate::TransformTime(FFrameTime(FMath::Max(EndInFrames, FFrameNumber(1))), DisplayRate, TickResolution).RoundToFrame(), FFrameNumber(1));
 	MovieScene->SetPlaybackRange(TRange<FFrameNumber>(FFrameNumber(0), End));
@@ -210,13 +359,16 @@ void UAnimBenchSequence::SetPlaybackFrames(int32 Start, int32 End)
 
 bool UAnimBenchSequence::FitPlaybackRangeToClips()
 {
-	UMovieSceneSkeletalAnimationTrack* Track = MovieScene ? MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(CharacterBindingId) : nullptr;
 	TOptional<TRange<FFrameNumber>> Union;
-	for (const UMovieSceneSection* Clip : Track ? Track->GetAllSections() : TArray<UMovieSceneSection*>())
+	for (int32 Role = 0; MovieScene && Role < GetNumRoles(); ++Role)
 	{
-		if (Clip->HasStartFrame() && Clip->HasEndFrame())
+		UMovieSceneSkeletalAnimationTrack* Track = MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(RoleBindingId(Role));
+		for (const UMovieSceneSection* Clip : Track ? Track->GetAllSections() : TArray<UMovieSceneSection*>())
 		{
-			Union = Union.IsSet() ? TRange<FFrameNumber>::Hull(Union.GetValue(), Clip->GetRange()) : Clip->GetRange();
+			if (Clip->HasStartFrame() && Clip->HasEndFrame())
+			{
+				Union = Union.IsSet() ? TRange<FFrameNumber>::Hull(Union.GetValue(), Clip->GetRange()) : Clip->GetRange();
+			}
 		}
 	}
 	if (!Union.IsSet())
@@ -234,13 +386,16 @@ bool UAnimBenchSequence::FitPlaybackRangeToClips()
 
 bool UAnimBenchSequence::FitPlaybackRangeToKeys()
 {
-	const FMovieSceneBinding* Binding = MovieScene ? MovieScene->FindBinding(CharacterBindingId) : nullptr;
-	if (!Binding)
+	TArray<UMovieSceneTrack*> Tracks;
+	for (int32 Role = 0; MovieScene && Role < GetNumRoles(); ++Role)
 	{
-		return false;
+		if (const FMovieSceneBinding* Binding = MovieScene->FindBinding(RoleBindingId(Role)))
+		{
+			Tracks.Append(Binding->GetTracks());
+		}
 	}
 	TOptional<FFrameNumber> First, Last;
-	for (const UMovieSceneTrack* Track : Binding->GetTracks())
+	for (const UMovieSceneTrack* Track : Tracks)
 	{
 		if (Track->IsA<UMovieSceneSkeletalAnimationTrack>())
 		{
@@ -278,14 +433,22 @@ bool UAnimBenchSequence::FitPlaybackRangeToKeys()
 	return true;
 }
 
-void UAnimBenchSequence::SetPreviewCharacter(AActor* InCharacter)
+void UAnimBenchSequence::SetPreviewCharacter(int32 Role, AActor* InCharacter)
 {
-	PreviewCharacter = InCharacter;
+	if (Role < 0)
+	{
+		return;
+	}
+	if (!PreviewCharacters.IsValidIndex(Role))
+	{
+		PreviewCharacters.SetNum(Role + 1);
+	}
+	PreviewCharacters[Role] = InCharacter;
 }
 
 void UAnimBenchSequence::BindPossessableObject(const FGuid& ObjectId, UObject& PossessedObject, UObject* Context)
 {
-	// The only binding is the preview character, which the editor creates and tracks itself.
+	// The only bindings are the preview characters, which the editor creates and tracks itself.
 }
 
 bool UAnimBenchSequence::CanPossessObject(UObject& Object, UObject* InPlaybackContext) const
@@ -296,12 +459,9 @@ bool UAnimBenchSequence::CanPossessObject(UObject& Object, UObject* InPlaybackCo
 
 void UAnimBenchSequence::LocateBoundObjects(const FGuid& ObjectId, UObject* Context, TArray<UObject*, TInlineAllocator<1>>& OutObjects) const
 {
-	if (ObjectId == CharacterBindingId)
+	if (AActor* Character = GetPreviewCharacter(FindRoleByBinding(ObjectId)))
 	{
-		if (AActor* Character = PreviewCharacter.Get())
-		{
-			OutObjects.Add(Character);
-		}
+		OutObjects.Add(Character);
 	}
 }
 
@@ -317,9 +477,10 @@ UObject* UAnimBenchSequence::GetParentObject(UObject* Object) const
 
 void UAnimBenchSequence::UnbindPossessableObjects(const FGuid& ObjectId)
 {
-	if (ObjectId == CharacterBindingId)
+	const int32 Role = FindRoleByBinding(ObjectId);
+	if (PreviewCharacters.IsValidIndex(Role))
 	{
-		PreviewCharacter.Reset();
+		PreviewCharacters[Role].Reset();
 	}
 }
 
@@ -330,9 +491,10 @@ void UAnimBenchSequence::UnbindObjects(const FGuid& ObjectId, const TArray<UObje
 
 void UAnimBenchSequence::UnbindInvalidObjects(const FGuid& ObjectId, UObject* Context)
 {
-	if (ObjectId == CharacterBindingId && !PreviewCharacter.IsValid())
+	const int32 Role = FindRoleByBinding(ObjectId);
+	if (PreviewCharacters.IsValidIndex(Role) && !PreviewCharacters[Role].IsValid())
 	{
-		PreviewCharacter.Reset();
+		PreviewCharacters[Role].Reset();
 	}
 }
 

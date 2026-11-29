@@ -62,7 +62,17 @@ public:
 	 * the export goes ahead.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Export")
-	static bool ExportToAnimSequence(UAnimBenchSequence* Sequence, UAnimSequence* Target);
+	static bool ExportToAnimSequence(UAnimBenchSequence* Sequence, UAnimSequence* Target, FName Role = NAME_None);
+
+	/**
+	 * Exports the sequence the way the Export button does, without the Save dialog: to PackageName (for example /Game/Anims/AS_Takedown),
+	 * creating the Animation Sequence (and Montage, when the export settings ask for one) or replacing it. A paired animation exports one
+	 * animation per character, named PackageName_<Role> (AS_Takedown_Attacker, AS_Takedown_Victim), in their shared space. The tab must be
+	 * open. The export checks run first as in ExportToAnimSequence. Returns the exported animations (empty when it failed; the Output Log
+	 * says why).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Export")
+	static TArray<UAnimSequence*> ExportAnimations(UAnimBenchSequence* Sequence, const FString& PackageName);
 
 	/**
 	 * The checks Export runs first (the same as Export > Check Without Exporting): what is wrong with exporting the sequence as it is,
@@ -78,7 +88,7 @@ public:
 	 * is opened.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
-	static bool SetPreviewMesh(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh);
+	static bool SetPreviewMesh(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh, FName Role = NAME_None);
 
 	/**
 	 * Sets the Control Rig, the same as picking it in the Details panel but without asking questions; it can be undone. Rig is a
@@ -87,7 +97,7 @@ public:
 	 * not fit the mesh's skeleton, unless bUseEvenIfItDoesNotFit.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character", meta = (AdvancedDisplay = "bUseEvenIfItDoesNotFit"))
-	static bool SetControlRig(UAnimBenchSequence* Sequence, UObject* Rig, bool bUseEvenIfItDoesNotFit = false);
+	static bool SetControlRig(UAnimBenchSequence* Sequence, UObject* Rig, bool bUseEvenIfItDoesNotFit = false, FName Role = NAME_None);
 
 	/**
 	 * Basic FK rig only: shows or hides the controls of helper bones (Project Settings > AnimBench > Helper Bone Patterns), the same as
@@ -95,7 +105,7 @@ public:
 	 * underneath. When the tab is closed this only sets the property; it takes effect when the asset is opened.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
-	static bool SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow);
+	static bool SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow, FName Role = NAME_None);
 
 	/**
 	 * Makes Animation the base the Control Rig layers on, the same as the Base Animation toolbar button; it can be undone. It becomes
@@ -104,15 +114,75 @@ public:
 	 * animation has to be made for the Preview Mesh's skeleton (or a compatible one), and the asset must have been opened in its
 	 * AnimBench tab at least once. Returns false and logs why when it cannot be used.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character", meta = (AdvancedDisplay = "Role"))
+	static bool SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation, FName Role = NAME_None);
+
+	/**
+	 * Removes every animation clip under the character's Control Rig, the same as Base Animation > Remove Animation Clips; keyed poses keep
+	 * the pose they show. The tab must be open. Undoable. False when there is no clip.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
-	static bool SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation);
+	static bool RemoveAnimationClips(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	// ---- Paired animations (issue #34). Role is a character's Role Name; None is the first character. ----
+
+	/**
+	 * Adds the second character of a paired animation, the same as Details > Add Second Character: Mesh (None: the first character's mesh)
+	 * with the basic FK rig, standing in front of the first character and facing it. RoleName None: "Victim". With the tab closed it is set
+	 * up when the asset opens. Undoable. False when there already is a second character.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static bool AddSecondCharacter(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh = nullptr, FName RoleName = NAME_None);
+
+	/** Removes the second character with its tracks and keys, the same as Details > Remove Second Character. Undoable. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static bool RemoveSecondCharacter(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Where a character (not the first) stands: Location in cm from the first character (which faces +Y), Yaw in degrees from its facing
+	 * (180 faces it). Its keys and clips move with it. Undoable.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static bool SetRolePlacement(UAnimBenchSequence* Sequence, FName Role, FVector Location, float Yaw);
+
+	/**
+	 * Export > Enable Root Motion for one character's animation (the first character's is Export's own Enable Root Motion; the other export
+	 * settings are shared). Undoable.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static bool SetRoleRootMotion(UAnimBenchSequence* Sequence, FName Role, bool bEnable);
+
+	/** Renames a character (its timeline row and exported names). Undoable. False when the name is taken. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static bool SetRoleName(UAnimBenchSequence* Sequence, FName Role, FName NewName);
+
+	/** The characters' role names, the first character first (one name for a one-character sequence). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static TArray<FName> GetRoleNames(UAnimBenchSequence* Sequence);
+
+	/**
+	 * Match to Other Character (the toolbar's Match button): keys Role's Control so it lands on the other character's Target (a control
+	 * or a bone): its location, and its rotation too with bMatchRotation. On the Basic FK rig the two bones above it bend to reach (the
+	 * root and the pelvis move instead); on other rigs the control is put there, so use an IK control for a hand or a foot. At the
+	 * playhead, or on every frame from StartFrame to EndFrame (timeline frames) so the contact holds. The tab must be open. Undoable.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations", meta = (AdvancedDisplay = "bMatchRotation,StartFrame,EndFrame,Role"))
+	static bool MatchToOtherCharacter(UAnimBenchSequence* Sequence, FName Control, FName Target, bool bMatchRotation = false, int32 StartFrame = -1, int32 EndFrame = -1, FName Role = NAME_None);
+
+	/** Makes a character the active one in the open tab (the toolbar's character picker). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static bool SetActiveRole(UAnimBenchSequence* Sequence, FName Role);
+
+	/** The active character of the open tab (the one the toolbar tools act on). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Paired Animations")
+	static FName GetActiveRole(UAnimBenchSequence* Sequence);
 
 	/**
 	 * Keys the Control Rig at the playhead with the pose it has now, the same as the Key Pose toolbar button: with bOnlySelected the
 	 * selected controls, otherwise all of them. The sequence's AnimBench tab must be open. Returns how many controls were keyed.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
-	static int32 KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false);
+	static int32 KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false, FName Role = NAME_None);
 
 	/**
 	 * Keys the character's pose at the playhead onto the Control Rig, then removes the animation clips, the same as Base Animation >
@@ -120,14 +190,14 @@ public:
 	 * and logs why when there is nothing to do.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
-	static bool KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence);
+	static bool KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence, FName Role = NAME_None);
 
 	/**
 	 * Bakes the animation clips into rig keys on every frame of the playback range, then removes the clips, the same as Base Animation
 	 * > Bake Clips to Rig Keys. The sequence's AnimBench tab must be open. Returns false and logs why when there is nothing to do.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
-	static bool BakeClipsToRigKeys(UAnimBenchSequence* Sequence);
+	static bool BakeClipsToRigKeys(UAnimBenchSequence* Sequence, FName Role = NAME_None);
 
 	/**
 	 * Creates an AnimBench Sequence next to Animation (AB_<name>), on a mesh made for its skeleton, opens it and puts Animation under
@@ -141,15 +211,15 @@ public:
 	 * The tab must be open. Returns how many controls were copied.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
-	static int32 CopyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false);
+	static int32 CopyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false, FName Role = NAME_None);
 
 	/** Pastes the copied pose at the playhead and keys it; bMirrored swaps left and right. The tab must be open. Undoable. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
-	static bool PastePose(UAnimBenchSequence* Sequence, bool bMirrored = false);
+	static bool PastePose(UAnimBenchSequence* Sequence, bool bMirrored = false, FName Role = NAME_None);
 
 	/** Mirrors the whole pose at the playhead (left onto right, right onto left) and keys it. The tab must be open. Undoable. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
-	static bool MirrorPose(UAnimBenchSequence* Sequence);
+	static bool MirrorPose(UAnimBenchSequence* Sequence, FName Role = NAME_None);
 
 	/**
 	 * Saves the pose at the playhead to the Pose Library (Project Settings > AnimBench > Pose Library Folder; Category is a sub-folder,
@@ -158,19 +228,19 @@ public:
 	 * created but not saved to disk. Returns the pose asset (an AnimBench FK Pose for the Basic FK rig, a Control Rig Pose otherwise).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library", meta = (AdvancedDisplay = "bReplace"))
-	static UObject* SavePoseToLibrary(UAnimBenchSequence* Sequence, const FString& Name, const FString& Category, bool bOnlySelected = false, bool bReplace = false);
+	static UObject* SavePoseToLibrary(UAnimBenchSequence* Sequence, const FString& Name, const FString& Category, bool bOnlySelected = false, bool bReplace = false, FName Role = NAME_None);
 
 	/** Pastes a library pose at the playhead and keys it (mirrored when asked), the same as the panel's Paste. Undoable. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
-	static bool ApplyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, bool bMirrored = false);
+	static bool ApplyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, bool bMirrored = false, FName Role = NAME_None);
 
 	/** Puts a library pose on the pose clipboard, so BlendPose with BlendToCopiedPose (or Paste Pose) uses it. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
-	static bool CopyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose);
+	static bool CopyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, FName Role = NAME_None);
 
 	/** Selects the controls a library pose has values for. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
-	static bool SelectLibraryPoseControls(UAnimBenchSequence* Sequence, UObject* Pose);
+	static bool SelectLibraryPoseControls(UAnimBenchSequence* Sequence, UObject* Pose, FName Role = NAME_None);
 
 	/** Object paths of the poses in the Pose Library (both kinds), in Category's sub-folder and below, or in the whole library when empty. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
@@ -186,7 +256,7 @@ public:
 	 * open. Undoable. False when there is nothing to blend (no keys before and after the playhead, or nothing copied).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose")
-	static bool BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount);
+	static bool BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount, FName Role = NAME_None);
 
 	/** Moves the playhead of the sequence's open AnimBench tab to a timeline frame (Key Pose, Paste Pose and the onion skin use it). */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
@@ -266,7 +336,7 @@ public:
 
 	/** The Control Rig the sequence uses (a class or a Control Rig asset), or None for the basic FK rig. Loads it if needed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Character")
-	static UObject* GetControlRig(UAnimBenchSequence* Sequence);
+	static UObject* GetControlRig(UAnimBenchSequence* Sequence, FName Role = NAME_None);
 
 	/**
 	 * Object paths of the Control Rigs in the project that can be a layer, as listed by the Control Rig picker in the Details panel.
@@ -292,7 +362,7 @@ public:
 	 * markers added, -1 when it could not run (the Output Log says why).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Timing")
-	static int32 AddFootSyncMarkers(UAnimBenchSequence* Sequence, FName LeftFoot = NAME_None, FName RightFoot = NAME_None);
+	static int32 AddFootSyncMarkers(UAnimBenchSequence* Sequence, FName LeftFoot = NAME_None, FName RightFoot = NAME_None, FName Role = NAME_None);
 
 	/**
 	 * Same as Timing > Add Footstep Notifies at Markers: a notify of NotifyClass at each foot sync marker on the Notifies track (the markers
@@ -300,14 +370,14 @@ public:
 	 * number added, -1 when it could not run.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Timing")
-	static int32 AddFootstepNotifies(UAnimBenchSequence* Sequence, TSubclassOf<UAnimNotify> NotifyClass);
+	static int32 AddFootstepNotifies(UAnimBenchSequence* Sequence, TSubclassOf<UAnimNotify> NotifyClass, FName Role = NAME_None);
 
 	/**
 	 * Same as Timing > Measure Move Speed: how fast (cm/s) and which way (degrees from forward, +90 right) the animation travels, from its
 	 * root motion or its planted feet. The tab must be open. Returns false when it does not travel.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Timing")
-	static bool MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVector& OutVelocity, float& OutSpeed, float& OutDirection);
+	static bool MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVector& OutVelocity, float& OutSpeed, float& OutDirection, FName Role = NAME_None);
 
 	/**
 	 * Adds a mesh (static or skeletal) shown on the character's socket or bone AttachTo in the viewport, the same as an entry in Details >

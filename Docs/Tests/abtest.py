@@ -59,9 +59,12 @@ def undo():
 
 def run_steps(steps, delay=0.6):
     """Runs each function in steps on a later editor tick, delay seconds apart (an AnimBench tab needs ticks to build its character)."""
-    state = {"t": 0.0, "i": 0, "handle": None}
+    state = {"t": 0.0, "i": 0, "handle": None, "busy": False}
 
     def tick(dt):
+        # A step that shows a progress bar (Bake Clips to Rig Keys) ticks the editor while it runs: wait for it to finish.
+        if state["busy"]:
+            return
         state["t"] += dt
         if state["t"] < delay:
             return
@@ -71,12 +74,15 @@ def run_steps(steps, delay=0.6):
             return
         step = steps[state["i"]]
         state["i"] += 1
+        state["busy"] = True
         try:
             step()
         except Exception as error:  # report and stop rather than leave a callback running
             import traceback
             unreal.log_error("[AnimBench test] step %s failed: %s\n%s" % (getattr(step, "__name__", "?"), error, traceback.format_exc()))
             unreal.unregister_slate_post_tick_callback(state["handle"])
+        finally:
+            state["busy"] = False
 
     state["handle"] = unreal.register_slate_post_tick_callback(tick)
 

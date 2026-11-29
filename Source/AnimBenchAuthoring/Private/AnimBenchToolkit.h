@@ -71,6 +71,23 @@ public:
 	 */
 	TArray<struct FAnimBenchCheckResult> CheckExport();
 
+	/** The animation asset of that package (PackageName/AssetName), created for the active character's skeleton when it does not exist. */
+	UAnimSequence* FindOrCreateExportTarget(const FString& PackageName);
+	/** BaseName for one character; in a pair BaseName_Role (AS_Takedown -> AS_Takedown_Victim). Works on package names too. */
+	FString GetRoleExportName(const FString& BaseName) const;
+	/** The export checks of the active character only. */
+	TArray<struct FAnimBenchCheckResult> CheckExportForRole();
+	/** The sections of the active character's Control Rig tracks. */
+	TArray<UMovieSceneSection*> GetRoleRigSections() const;
+
+	/**
+	 * Exports every character without asking (the Export button after its Save dialog): to PackageName (/Game/Anims/AS_Takedown), and
+	 * in a pair one animation per role, PackageName_Role (AS_Takedown_Attacker, AS_Takedown_Victim), in the shared space. Assets are
+	 * created when missing and replaced otherwise. The export checks do not run here. bReport shows the result notifications. Stops at
+	 * the first failure (OutError says why). Returns the exported animations.
+	 */
+	TArray<UAnimSequence*> ExportAll(const FString& PackageName, bool bReport = false, FText* OutError = nullptr);
+
 	/** Export > Check Without Exporting: runs the export checks and shows the problems (or says there are none). */
 	void CheckWithoutExporting();
 
@@ -220,8 +237,72 @@ public:
 	bool GetViewportCamera(FVector& OutLocation, FRotator& OutRotation) const;
 	void SetViewportCamera(const FVector& Location, const FRotator& Rotation);
 
-	/** The character's skeletal mesh component, or null when there is no character. */
+	/** The active character's skeletal mesh component, or null when there is no character. */
 	USkeletalMeshComponent* GetPreviewMeshComponent() const;
+	/** A role's skeletal mesh component, or null. */
+	USkeletalMeshComponent* GetRoleMeshComponent(int32 Role) const;
+
+	// ---- Paired animations (issue #34) ----
+
+	/**
+	 * The active character (role): the one the toolbar tools, Key Pose, Base Animation, the Pose Library and the Python functions without a
+	 * role act on. Selecting a control makes its character active; the toolbar's character picker sets it too.
+	 */
+	int32 GetActiveRole() const { return ActiveRole; }
+	void SetActiveRole(int32 Role);
+	/** Makes Role the active character while it exists (the Python functions' Role argument), then puts the active character back. */
+	class FScopedRole
+	{
+	public:
+		FScopedRole(FAnimBenchToolkit& InToolkit, int32 Role) : Toolkit(InToolkit), Saved(InToolkit.ActiveRole) { Toolkit.ActiveRole = Role; }
+		~FScopedRole() { Toolkit.ActiveRole = Saved; }
+	private:
+		FAnimBenchToolkit& Toolkit;
+		int32 Saved;
+	};
+	/** Runs Function with Role as the active character, then puts the active character back. */
+	template <typename FunctionType>
+	auto WithRole(int32 Role, FunctionType&& Function)
+	{
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		return Function();
+	}
+	/**
+	 * Adds the second character (as one undoable step): Mesh (empty: the first character's) with the basic FK rig, at its default Start
+	 * Location in front of the first character, facing it. The first character's role becomes Attacker unless it has a name. Returns the
+	 * new role, or INDEX_NONE when there already is a second character.
+	 */
+	int32 AddSecondRole(USkeletalMesh* Mesh, FName RoleName = NAME_None);
+	/** Removes the second character, its tracks and keys (as one undoable step). False when there is none. */
+	bool RemoveSecondRole();
+	/** Moves a role (not the first character) to a new Start Location and Yaw, as one undoable step; its keys and clips move with it. */
+	bool SetRolePlacement(int32 Role, const FVector& Location, float Yaw);
+	/** Renames a role (its timeline row and exported names), as one undoable step. False when the name is empty or taken. */
+	bool SetRoleName(int32 Role, FName Name);
+	/**
+	 * Match to Other Character (#34): keys the active character's Control so it lands where the other character's Target (a control, or
+	 * a bone) is: a hand on a shoulder, a neck in a hand. Its location, and with bMatchRotation its rotation too. On the Basic FK rig a
+	 * bone is reached by bending the two bones above it (the arm for a hand, the leg for a foot); the root and the pelvis move instead.
+	 * On other rigs the control is put there, so pick an IK control (hand_r_ik_ctrl) for hands and feet. Keyed at the playhead, or on
+	 * every frame from StartFrame to EndFrame (timeline frames; -1 for the playhead), so the contact holds while both move. One
+	 * undoable step. False with OutMessage when it cannot; OutMessage says what was matched otherwise.
+	 */
+	bool MatchToOtherCharacter(FName Control, FName Target, bool bMatchRotation, int32 StartFrame, int32 EndFrame, FText& OutMessage);
+	/**
+	 * The toolbar's Match button: the active character's selected control onto the other character's selected control (select the
+	 * target first, then Ctrl+click the control to move, which makes its character the active one). bOverSelectionRange matches on
+	 * every frame of Sequencer's selection range. Shows the result.
+	 */
+	void MatchSelectedToOtherCharacter(bool bOverSelectionRange);
+	/** Base Animation > Remove Animation Clips on the active character, as one undoable step. False when it has none. */
+	bool RemoveAllAnimationClipsOfRole()
+	{
+		const bool bHasClips = !GetAllAnimationClips().IsEmpty();
+		RemoveAllAnimationClips();
+		return bHasClips;
+	}
+	/** Export > Enable Root Motion of a role (the first character's is Export's own setting), as one undoable step. */
+	void SetRoleEnableRootMotion(int32 Role, bool bEnable);
 
 	/** Sets the playback range (the export range) in timeline frames, as one undoable step. */
 	void SetPlaybackFrames(int32 Start, int32 End);
@@ -264,6 +345,14 @@ private:
 	void ExtendToolbar();
 	/** The Base Animation toolbar menu: a picker of the animations that fit the character, and a way to remove the clips. */
 	TSharedRef<SWidget> MakeBaseAnimationMenu();
+	/** The character picker on the toolbar (paired animations): which character the tools act on. */
+	TSharedRef<SWidget> MakeRoleMenu();
+	/** The Match button's menu: match the rotation too, keep matched over the selection range. */
+	TSharedRef<SWidget> MakeMatchMenu();
+	/** Match to Other Character: also match the rotation (kept while the tab is open). */
+	bool bMatchRotation = false;
+	/** Evaluates the timeline and every character's animation (and rig) right now, at the playhead. */
+	void EvaluateAllCharactersNow();
 	/** The Pose toolbar menu: Copy Pose, Paste Pose, Paste Pose Mirrored, Mirror Pose. */
 	TSharedRef<SWidget> MakePoseMenu();
 	/** The Onion Skin toolbar menu: onion skin on/off with ghost counts and spacing, and trajectories on/off. */
@@ -329,6 +418,8 @@ private:
 
 	/** Spawns the character into the preview world and gives it a binding and a Control Rig track. Safe to call repeatedly. */
 	void SetupCharacter();
+	/** SetupCharacter for every role. */
+	void SetupAllCharacters();
 	AActor* SpawnPreviewCharacter();
 	enum class ERigBuildResult : uint8
 	{
@@ -424,7 +515,41 @@ private:
 	/** Holds the Sequencer widget. The tab exists before the Sequencer does, so the content is filled in afterwards. */
 	TSharedPtr<SBox> TimelineBox;
 
-	TWeakObjectPtr<AActor> PreviewCharacter;
+	/** The preview character of each role (see UAnimBenchSequence::OtherRoles). */
+	TArray<TWeakObjectPtr<AActor>> PreviewCharacters;
+	/** The role the single-character tools act on. */
+	int32 ActiveRole = 0;
+
+	// The active role's settings and character.
+	TSoftObjectPtr<USkeletalMesh>& RoleMesh() const;
+	FControlRigAssetSoftReference& RoleRig() const;
+	bool& RoleShowHelpers() const;
+	TSoftObjectPtr<USkeleton>& RoleRigSkeleton() const;
+	FGuid& RoleBinding() const;
+	AActor* RoleCharacter() const;
+	TWeakObjectPtr<AActor>& RoleCharacterSlot();
+
+	/**
+	 * Puts the active role where it stands (issue #34). Its animation clips get the role's placement as their root offset (see
+	 * UAnimBenchSequence::ApplyClipPlacement). A role without clips is placed by keys on its root control: when it has none, one at the start
+	 * of the playback range; From is where its root keys stand now (identity: at the origin), and they are moved from there to the role's
+	 * placement. The first character is never moved. Call inside a transaction. With bPlaced false the role is taken back to the
+	 * origin instead (its own space): clip operations (Base Animation, Remove Clips, Bake) run there and place it again afterwards, so
+	 * the placement is never applied twice (a rig such as CR_Mannequin_Body places everything with its top control, global_ctrl).
+	 */
+	void ApplyRolePlacement(const FTransform& From = FTransform::Identity, bool bPlaced = true);
+	/** True for a role that stands somewhere else than the origin (not the first character). */
+	bool IsRolePlaced() const;
+	/** The rig control that moves the whole character (the root bone's), or NAME_None. */
+	FName FindRootControl(UControlRig& ControlRig) const;
+	/** A rig's controls were selected: their character becomes the active one. */
+	void OnControlSelected(UControlRig* ControlRig, FRigControlElement* Control, bool bSelected);
+	/** Names the timeline row of each role's binding after the role (one character: "Character"). */
+	void NameRoleBindings();
+	/** Rigs whose selection is listened to. */
+	TArray<TWeakObjectPtr<UControlRig>> ListenedRigs;
+	void ListenToRigSelection();
+	void StopListeningToRigSelection();
 
 	/** Onion skin and trajectories (see FAnimBenchViewAids). */
 	TUniquePtr<FAnimBenchViewAids> ViewAids;

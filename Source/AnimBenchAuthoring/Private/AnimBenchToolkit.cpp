@@ -86,6 +86,7 @@
 #include "Sequencer/MovieSceneControlRigParameterTrack.h"
 #include "SequencerSettings.h"
 #include "Tracks/MovieSceneSkeletalAnimationTrack.h"
+#include "TwoBoneIK.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/Input/SSpinBox.h"
@@ -306,6 +307,737 @@ void FAnimBenchToolkit::AddReferencedObjects(FReferenceCollector& Collector)
 }
 
 //------------------------------------------------------------------------------------------------
+// Roles (issue #34): the tools act on the active role through these
+//------------------------------------------------------------------------------------------------
+
+TSoftObjectPtr<USkeletalMesh>& FAnimBenchToolkit::RoleMesh() const { return Sequence->RoleMesh(ActiveRole); }
+FControlRigAssetSoftReference& FAnimBenchToolkit::RoleRig() const { return Sequence->RoleControlRig(ActiveRole); }
+bool& FAnimBenchToolkit::RoleShowHelpers() const { return Sequence->RoleShowHelperControls(ActiveRole); }
+TSoftObjectPtr<USkeleton>& FAnimBenchToolkit::RoleRigSkeleton() const { return Sequence->RoleRigSkeleton(ActiveRole); }
+FGuid& FAnimBenchToolkit::RoleBinding() const { return Sequence->RoleBindingId(ActiveRole); }
+
+AActor* FAnimBenchToolkit::RoleCharacter() const
+{
+	return PreviewCharacters.IsValidIndex(ActiveRole) ? PreviewCharacters[ActiveRole].Get() : nullptr;
+}
+
+TWeakObjectPtr<AActor>& FAnimBenchToolkit::RoleCharacterSlot()
+{
+	if (!PreviewCharacters.IsValidIndex(ActiveRole))
+	{
+		PreviewCharacters.SetNum(FMath::Max(ActiveRole + 1, 1));
+	}
+	return PreviewCharacters[FMath::Max(ActiveRole, 0)];
+}
+
+USkeletalMeshComponent* FAnimBenchToolkit::GetRoleMeshComponent(int32 Role) const
+{
+	const ASkeletalMeshActor* Character = PreviewCharacters.IsValidIndex(Role) ? Cast<ASkeletalMeshActor>(PreviewCharacters[Role].Get()) : nullptr;
+	return Character ? Character->GetSkeletalMeshComponent() : nullptr;
+}
+
+void FAnimBenchToolkit::SetActiveRole(int32 Role)
+{
+	if (!Sequence || !Sequence->IsValidRole(Role) || Role == ActiveRole)
+	{
+		return;
+	}
+	ActiveRole = Role;
+	if (ViewAids)
+	{
+		ViewAids->MarkDirty(); // the trajectories are the active character's
+	}
+}
+
+FName FAnimBenchToolkit::FindRootControl(UControlRig& ControlRig) const
+{
+	const URigHierarchy* Hierarchy = ControlRig.GetHierarchy();
+	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	const USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	if (!Hierarchy || !Mesh || Mesh->GetRefSkeleton().GetNum() == 0)
+	{
+		return NAME_None;
+	}
+	// The root bone's control: the basic FK rig's root_CONTROL, Create Control Rig's root_ctrl, CR_Mannequin_Body's root_ctrl.
+	const FString Root = Mesh->GetRefSkeleton().GetBoneName(0).ToString();
+	if (ControlRig.IsA<UFKControlRig>())
+	{
+		const FName Name = UFKControlRig::GetControlName(FName(*Root), ERigElementType::Bone);
+		return Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control)) ? Name : NAME_None;
+	}
+	for (const TCHAR* Suffix : { TEXT("_ctrl"), TEXT("_fk_ctrl"), TEXT("_CONTROL"), TEXT("_ctl") })
+	{
+		const FName Name(*(Root + Suffix));
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		if (Control && AnimBenchToolkitPrivate::IsTransformControl(*Control) && Control->Settings.IsAnimatable())
+		{
+			return Name;
+		}
+	}
+	return NAME_None;
+}
+
+void FAnimBenchToolkit::ApplyRolePlacement(const FTransform& From, bool bPlaced)
+{
+	if (!Sequence || !Sequencer.IsValid() || !Sequence->IsValidRole(ActiveRole))
+	{
+		return;
+	}
+	Sequence->ApplyClipPlacement(ActiveRole, bPlaced);
+	if (ActiveRole == 0 || !GetAllAnimationClips().IsEmpty())
+	{
+		return; // the first character is the origin of the shared space; clips carry the placement themselves
+	}
+
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	const FName RootControl = ControlRig ? FindRootControl(*ControlRig) : NAME_None;
+	if (!ControlRig || !Section || (RootControl.IsNone() && ControlRig->IsA<UFKControlRig>()))
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("%s: %s cannot be placed: its Control Rig has no control for the root bone."), *GetNameSafe(Sequence), *Sequence->GetRoleName(ActiveRole).ToString());
+		return;
+	}
+
+	// The controls that place the character: the ones at the top of the rig, which every other control sits under. The basic FK rig
+	// keys each bone in its parent's space, so that is its root control. CR_Mannequin_Body has global_ctrl above root_ctrl, the body
+	// and the IK controls.
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	TArray<FName> Controls;
+	if (bFKRig)
+	{
+		Controls.Add(RootControl);
+	}
+	else
+	{
+		for (const FName& Name : GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false))
+		{
+			const FRigElementKey Key(Name, ERigElementType::Control);
+			const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(Key);
+			if (!Control || !AnimBenchToolkitPrivate::IsTransformControl(*Control))
+			{
+				continue;
+			}
+			bool bUnderAnotherControl = false;
+			for (FRigElementKey Parent = Hierarchy->GetFirstParent(Key); Parent.IsValid(); Parent = Hierarchy->GetFirstParent(Parent))
+			{
+				const FRigControlElement* ParentControl = Parent.Type == ERigElementType::Control ? Hierarchy->Find<FRigControlElement>(Parent) : nullptr;
+				if (ParentControl && AnimBenchToolkitPrivate::IsTransformControl(*ParentControl))
+				{
+					bUnderAnotherControl = true;
+					break;
+				}
+			}
+			if (!bUnderAnotherControl)
+			{
+				Controls.Add(Name);
+			}
+		}
+	}
+	if (Controls.IsEmpty())
+	{
+		return;
+	}
+
+	// A control without keys stands where the pose underneath puts it, at the origin: it gets a key at the start of the playback range,
+	// moved to the placement. A keyed control is moved on each of its keys from where it stood (From) to the placement.
+	const FTransform To = bPlaced ? Sequence->GetRolePlacement(ActiveRole) : FTransform::Identity;
+	const FTransform KeyedChange = From.Inverse() * To;
+	const bool bKeyUnkeyed = !To.Equals(FTransform::Identity, 1e-4);
+	const bool bMoveKeyed = !From.Equals(To, 1e-4);
+	const FFrameNumber StartFrame = Sequence->GetMovieScene()->GetPlaybackRange().GetLowerBoundValue();
+	const TArrayView<FMovieSceneFloatChannel*> Channels = Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>();
+	TMap<FFrameNumber, TMap<FName, FTransform>> ChangesByFrame;
+	for (const FName& Name : Controls)
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		const FChannelMapInfo* Info = Section->ControlChannelMap.Find(Name);
+		TArray<FFrameNumber> Times;
+		for (int32 Index = Info ? Info->ChannelIndex : 0; Info && Control && Index < Info->ChannelIndex + AnimBenchToolkitPrivate::NumFloatChannels(Control->Settings.ControlType); ++Index)
+		{
+			if (Channels.IsValidIndex(Index) && Channels[Index])
+			{
+				for (const FFrameNumber& Time : Channels[Index]->GetTimes())
+				{
+					Times.AddUnique(Time);
+				}
+			}
+		}
+		if (Times.IsEmpty())
+		{
+			if (bKeyUnkeyed)
+			{
+				ChangesByFrame.FindOrAdd(StartFrame).Add(Name, To);
+			}
+		}
+		else if (bMoveKeyed)
+		{
+			for (const FFrameNumber& Time : Times)
+			{
+				ChangesByFrame.FindOrAdd(Time).Add(Name, KeyedChange);
+			}
+		}
+	}
+	if (ChangesByFrame.IsEmpty())
+	{
+		return;
+	}
+	ChangesByFrame.KeySort(TLess<FFrameNumber>());
+
+	// Set straight on the rig and recorded into the section (as PasteFKPose does): a rig made a moment ago is not yet keyed by Sequencer
+	// when its controls change.
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	ControlRig->Modify();
+	Section->Modify();
+	URigHierarchyController* Controller = Hierarchy->GetController(/*bCreateIfNeeded*/ true);
+	if (!Controller)
+	{
+		return;
+	}
+	const TArray<FRigElementKey> UserSelection = Hierarchy->GetSelectedKeys(ERigElementType::Control);
+	const FRigControlModifiedContext Context(EControlRigSetKey::Never);
+	for (const TPair<FFrameNumber, TMap<FName, FTransform>>& Pair : ChangesByFrame)
+	{
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Pair.Key), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		TArray<FName> Names;
+		Pair.Value.GetKeys(Names);
+		const TMap<FName, FTransform> Output = CaptureRigOutput(*ControlRig, Names);
+		TMap<FName, FTransform> Targets;
+		for (const FName& Name : Names)
+		{
+			if (const FTransform* Current = Output.Find(Name))
+			{
+				Targets.Add(Name, *Current * Pair.Value[Name]);
+			}
+		}
+
+		if (bFKRig)
+		{
+			// The FK rig adds its value to the bone underneath: Bone = Value * Underneath. Looked up after evaluating: the rig may rebuild
+			// its hierarchy when the timeline changes, which moves the elements.
+			const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(RootControl, ERigElementType::Control));
+			const int32 RootBone = Hierarchy->GetIndex(FRigElementKey(UFKControlRig::GetControlTargetName(RootControl, ERigElementType::Bone), ERigElementType::Bone));
+			const FTransform* Target = Targets.Find(RootControl);
+			if (!Control || RootBone == INDEX_NONE || !Target)
+			{
+				continue;
+			}
+			const FTransform Current = Hierarchy->GetLocalTransform(RootBone);
+			const FTransform Value = ControlRig->GetControlValue(RootControl).GetAsTransform(Control->Settings.ControlType, Control->Settings.PrimaryAxis);
+			FTransform NewValue = *Target * Current.Inverse() * Value;
+			NewValue.NormalizeRotation();
+			FRigControlValue RigValue;
+			RigValue.SetFromTransform(NewValue, Control->Settings.ControlType, Control->Settings.PrimaryAxis);
+			ControlRig->SetControlValueImpl(RootControl, RigValue, /*bNotify*/ false, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+		}
+		else
+		{
+			// Placing a control moves the controls under it, and the rig does not list its controls parents first: go over them again
+			// until none has moved (see KeyRigOutput).
+			for (int32 Pass = 0; Pass < 4; ++Pass)
+			{
+				bool bMovedAny = false;
+				for (const TPair<FName, FTransform>& Target : Targets)
+				{
+					const int32 Index = Hierarchy->GetIndex(FRigElementKey(Target.Key, ERigElementType::Control));
+					if (Index == INDEX_NONE || (Pass > 0 && Hierarchy->GetGlobalTransform(Index).Equals(Target.Value, 0.01)))
+					{
+						continue;
+					}
+					ControlRig->SetControlGlobalTransform(Target.Key, Target.Value, /*bNotify*/ false, Context, /*bSetupUndo*/ false, /*bPrintPythonCommands*/ false, /*bFixEulerFlips*/ true);
+					bMovedAny = true;
+				}
+				if (!bMovedAny)
+				{
+					break;
+				}
+			}
+		}
+		ControlRig->Evaluate_AnyThread();
+		TArray<FRigElementKey> Keys;
+		for (const TPair<FName, FTransform>& Target : Targets)
+		{
+			Keys.Add(FRigElementKey(Target.Key, ERigElementType::Control));
+		}
+		Controller->SetSelection(Keys, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+		Section->RecordControlRigKey(Pair.Key, /*bSetDefault*/ false, Sequencer->GetSequencerSettings()->GetKeyInterpolation(), /*bOntoSelectedControls*/ true);
+	}
+	Controller->SetSelection(UserSelection, /*bPrintPythonCommand*/ false, /*bSetupUndo*/ false);
+	// Keys recorded straight into the section: tell Sequencer the section changed, so it evaluates them (it would not for a new track).
+	Section->MarkAsChanged();
+	Sequencer->SetLocalTimeDirectly(SavedTime);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+}
+
+void FAnimBenchToolkit::NameRoleBindings()
+{
+	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	for (int32 Role = 0; MovieScene && Role < Sequence->GetNumRoles(); ++Role)
+	{
+		FMovieScenePossessable* Possessable = MovieScene->FindPossessable(Sequence->RoleBindingId(Role));
+		const FString Name = Sequence->IsPaired() ? Sequence->GetRoleName(Role).ToString() : FString(TEXT("Character"));
+		if (Possessable && Possessable->GetName() != Name)
+		{
+			MovieScene->Modify();
+			Possessable->SetName(Name);
+		}
+	}
+}
+
+void FAnimBenchToolkit::ListenToRigSelection()
+{
+	StopListeningToRigSelection();
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
+	{
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		UMovieSceneControlRigParameterSection* Section = nullptr;
+		if (UControlRig* ControlRig = GetRigAndSection(Section))
+		{
+			ControlRig->ControlSelected().AddSP(this, &FAnimBenchToolkit::OnControlSelected);
+			ListenedRigs.Add(ControlRig);
+		}
+	}
+}
+
+void FAnimBenchToolkit::StopListeningToRigSelection()
+{
+	for (const TWeakObjectPtr<UControlRig>& Weak : ListenedRigs)
+	{
+		if (UControlRig* ControlRig = Weak.Get())
+		{
+			ControlRig->ControlSelected().RemoveAll(this);
+		}
+	}
+	ListenedRigs.Reset();
+}
+
+void FAnimBenchToolkit::OnControlSelected(UControlRig* ControlRig, FRigControlElement* Control, bool bSelected)
+{
+	if (!bSelected || !ControlRig || !Sequence)
+	{
+		return;
+	}
+	for (int32 Role = 0; Role < Sequence->GetNumRoles(); ++Role)
+	{
+		const bool bThisRole = WithRole(Role, [this, ControlRig]()
+		{
+			UMovieSceneControlRigParameterSection* Section = nullptr;
+			return GetRigAndSection(Section) == ControlRig;
+		});
+		if (bThisRole)
+		{
+			SetActiveRole(Role);
+			return;
+		}
+	}
+}
+
+int32 FAnimBenchToolkit::AddSecondRole(USkeletalMesh* Mesh, FName RoleName)
+{
+	if (!Sequence || Sequence->IsPaired() || !Sequencer.IsValid())
+	{
+		return INDEX_NONE;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("AddSecondCharacter", "Add Second Character"));
+	Sequence->Modify();
+	FAnimBenchRole& NewRole = Sequence->OtherRoles.AddDefaulted_GetRef();
+	NewRole.PreviewMesh = Mesh ? TSoftObjectPtr<USkeletalMesh>(Mesh) : Sequence->PreviewMesh;
+	if (!RoleName.IsNone() && Sequence->FindRoleByName(RoleName) == INDEX_NONE)
+	{
+		NewRole.RoleName = RoleName;
+	}
+	if (Sequence->FirstRoleName.IsNone())
+	{
+		Sequence->FirstRoleName = TEXT("Attacker");
+	}
+	const int32 Role = Sequence->GetNumRoles() - 1;
+
+	// The first character's clips play their root travel now, like the second's (see ApplyClipPlacement).
+	{
+		TGuardValue<int32> Guard(ActiveRole, 0);
+		ApplyRolePlacement();
+	}
+	{
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		SetupCharacter();
+		ApplyRolePlacement();
+	}
+	NameRoleBindings();
+	SyncCharacterWithAsset();
+	if (DetailsView.IsValid())
+	{
+		DetailsView->ForceRefresh();
+	}
+	FrameCharacter();
+	return Role;
+}
+
+bool FAnimBenchToolkit::RemoveSecondRole()
+{
+	if (!Sequence || !Sequence->IsPaired() || !Sequencer.IsValid())
+	{
+		return false;
+	}
+	const int32 Role = Sequence->GetNumRoles() - 1;
+	const FScopedTransaction Transaction(LOCTEXT("RemoveSecondCharacter", "Remove Second Character"));
+	Sequence->Modify();
+	UMovieScene* MovieScene = Sequence->GetMovieScene();
+	MovieScene->Modify();
+	{
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		RemoveRigTracks();
+		const FGuid Binding = RoleBinding();
+		if (Binding.IsValid())
+		{
+			MovieScene->RemovePossessable(Binding);
+		}
+		Sequence->SetPreviewCharacter(Role, nullptr);
+		if (AActor* Character = RoleCharacter())
+		{
+			Character->Destroy();
+		}
+		RoleCharacterSlot().Reset();
+	}
+	Sequence->OtherRoles.RemoveAt(Role - 1);
+	PreviewCharacters.SetNum(Sequence->GetNumRoles());
+	ActiveRole = 0;
+	{
+		TGuardValue<int32> Guard(ActiveRole, 0);
+		ApplyRolePlacement(); // one character again: its clips lose their offset
+	}
+	NameRoleBindings();
+	Sequencer->RestorePreAnimatedState();
+	Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	ListenToRigSelection();
+	if (DetailsView.IsValid())
+	{
+		DetailsView->ForceRefresh();
+	}
+	return true;
+}
+
+bool FAnimBenchToolkit::SetRolePlacement(int32 Role, const FVector& Location, float Yaw)
+{
+	if (!Sequence || Role <= 0 || !Sequence->IsValidRole(Role))
+	{
+		return false;
+	}
+	FAnimBenchRole& Data = Sequence->OtherRoles[Role - 1];
+	const FTransform From = Data.GetPlacement();
+	if (Data.StartLocation.Equals(Location, 1e-3) && FMath::IsNearlyEqual(Data.StartYaw, Yaw, 1e-3f))
+	{
+		return true;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetRolePlacement", "Set Start Placement"));
+	Sequence->Modify();
+	Data.StartLocation = Location;
+	Data.StartYaw = Yaw;
+	TGuardValue<int32> Guard(ActiveRole, Role);
+	ApplyRolePlacement(From);
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	}
+	return true;
+}
+
+bool FAnimBenchToolkit::SetRoleName(int32 Role, FName Name)
+{
+	if (!Sequence || !Sequence->IsValidRole(Role) || Name.IsNone())
+	{
+		return false;
+	}
+	const int32 Existing = Sequence->FindRoleByName(Name);
+	if (Existing != INDEX_NONE && Existing != Role)
+	{
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetRoleName", "Rename Character"));
+	Sequence->Modify();
+	(Role == 0 ? Sequence->FirstRoleName : Sequence->OtherRoles[Role - 1].RoleName) = Name;
+	NameRoleBindings();
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	}
+	return true;
+}
+
+void FAnimBenchToolkit::SetRoleEnableRootMotion(int32 Role, bool bEnable)
+{
+	if (!Sequence || !Sequence->IsValidRole(Role) || Sequence->GetRoleEnableRootMotion(Role) == bEnable)
+	{
+		return;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetRoleRootMotion", "Set Enable Root Motion"));
+	Sequence->Modify();
+	(Role == 0 ? Sequence->ExportSettings.bEnableRootMotion : Sequence->OtherRoles[Role - 1].bEnableRootMotion) = bEnable;
+}
+
+//------------------------------------------------------------------------------------------------
+// Match to Other Character (#34): a contact between the two characters
+//------------------------------------------------------------------------------------------------
+
+void FAnimBenchToolkit::EvaluateAllCharactersNow()
+{
+	if (Sequencer.IsValid())
+	{
+		Sequencer->ForceEvaluate();
+	}
+	for (int32 Role = 0; Role < PreviewCharacters.Num(); ++Role)
+	{
+		if (USkeletalMeshComponent* MeshComponent = GetRoleMeshComponent(Role))
+		{
+			// Without a tick function the animation (and the Control Rig in it) is evaluated right here, on this thread.
+			MeshComponent->TickAnimation(0.f, false);
+			MeshComponent->RefreshBoneTransforms();
+		}
+	}
+}
+
+bool FAnimBenchToolkit::MatchToOtherCharacter(FName Control, FName Target, bool bInMatchRotation, int32 StartFrame, int32 EndFrame, FText& OutMessage)
+{
+	if (!Sequence || !Sequence->IsPaired() || !Sequencer.IsValid())
+	{
+		OutMessage = LOCTEXT("MatchNoPair", "Match to Other Character needs a second character: Details > Character > Add Second Character.");
+		return false;
+	}
+	const int32 OtherRole = ActiveRole == 0 ? 1 : 0;
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	UControlRig* OtherRig = WithRole(OtherRole, [this]()
+	{
+		UMovieSceneControlRigParameterSection* OtherSection = nullptr;
+		return GetRigAndSection(OtherSection);
+	});
+	if (!ControlRig || !OtherRig || !Section)
+	{
+		OutMessage = LOCTEXT("MatchNoRig", "Both characters need their Control Rig track.");
+		return false;
+	}
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	URigHierarchy* OtherHierarchy = OtherRig->GetHierarchy();
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	const bool bOtherFKRig = OtherRig->IsA<UFKControlRig>();
+	const FText RoleName = FText::FromName(Sequence->GetRoleName(ActiveRole));
+	const FText OtherName = FText::FromName(Sequence->GetRoleName(OtherRole));
+
+	// The control to move: on the Basic FK rig a bone's name is taken for its control too.
+	if (!Hierarchy->Find<FRigControlElement>(FRigElementKey(Control, ERigElementType::Control)) && bFKRig)
+	{
+		Control = UFKControlRig::GetControlName(Control, ERigElementType::Bone);
+	}
+	const FRigControlElement* ControlElement = Hierarchy->Find<FRigControlElement>(FRigElementKey(Control, ERigElementType::Control));
+	if (!ControlElement || !AnimBenchToolkitPrivate::IsTransformControl(*ControlElement))
+	{
+		OutMessage = FText::Format(LOCTEXT("MatchNoControl", "{0} has no control called {1} that can be moved."), RoleName, FText::FromName(Control));
+		return false;
+	}
+	const bool bTargetIsControl = OtherHierarchy->Find<FRigControlElement>(FRigElementKey(Target, ERigElementType::Control)) != nullptr;
+	if (!bTargetIsControl && OtherHierarchy->GetIndex(FRigElementKey(Target, ERigElementType::Bone)) == INDEX_NONE)
+	{
+		OutMessage = FText::Format(LOCTEXT("MatchNoTarget", "{0} has no control or bone called {1}."), OtherName, FText::FromName(Target));
+		return false;
+	}
+
+	// Where something is in the viewport: every mesh is at the origin, so a rig's global space is the world. A Basic FK rig control
+	// stands for its bone (the control is drawn where the bone was before the animation underneath moved it).
+	const auto WhereIs = [](URigHierarchy* InHierarchy, bool bInFKRig, FName Name, bool bIsControl) -> TOptional<FTransform>
+	{
+		FRigElementKey Key(Name, bIsControl ? ERigElementType::Control : ERigElementType::Bone);
+		if (bIsControl && bInFKRig)
+		{
+			Key = FRigElementKey(UFKControlRig::GetControlTargetName(Name, ERigElementType::Bone), ERigElementType::Bone);
+		}
+		const int32 Index = InHierarchy->GetIndex(Key);
+		return Index != INDEX_NONE ? TOptional<FTransform>(InHierarchy->GetGlobalTransform(Index)) : TOptional<FTransform>();
+	};
+
+	// The frames, in the timeline's display rate.
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	const FFrameRate TickResolution = MovieScene->GetTickResolution();
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	if (StartFrame < 0)
+	{
+		StartFrame = EndFrame = GetCurrentFrame();
+	}
+	EndFrame = FMath::Max(EndFrame, StartFrame);
+
+	const FScopedTransaction Transaction(LOCTEXT("MatchToOther", "Match to Other Character"));
+	ControlRig->Modify();
+	Section->Modify();
+	FScopedSlowTask Progress(static_cast<float>(EndFrame - StartFrame + 1), LOCTEXT("Matching", "Match to Other Character"));
+	Progress.MakeDialogDelayed(1.0f);
+	bool bBent = false;
+	double WorstMiss = 0.0;
+	int32 WorstFrame = StartFrame;
+	for (int32 Frame = StartFrame; Frame <= EndFrame; ++Frame)
+	{
+		Progress.EnterProgressFrame();
+		const FFrameTime Time = FFrameRate::TransformTime(FFrameTime(Frame), DisplayRate, TickResolution);
+		Sequencer->SetLocalTimeDirectly(Time, /*bEvaluate*/ false);
+		EvaluateAllCharactersNow();
+		const TOptional<FTransform> Goal = WhereIs(OtherHierarchy, bOtherFKRig, Target, bTargetIsControl);
+		if (!Goal.IsSet())
+		{
+			continue;
+		}
+		// How far from the target it ended: what was keyed, evaluated again (an arm out of reach, an IK control of a limb in FK).
+		ON_SCOPE_EXIT
+		{
+			Sequencer->SetLocalTimeDirectly(Time, /*bEvaluate*/ false);
+			EvaluateAllCharactersNow();
+			if (const TOptional<FTransform> Reached = WhereIs(Hierarchy, bFKRig, Control, /*bIsControl*/ true))
+			{
+				const double Miss = FVector::Dist(Reached->GetLocation(), Goal->GetLocation());
+				if (Miss > WorstMiss)
+				{
+					WorstMiss = Miss;
+					WorstFrame = Frame;
+				}
+			}
+		};
+
+		if (!bFKRig)
+		{
+			// A rig's control is put where the target is (an IK control takes its limb with it).
+			const FTransform Current = Hierarchy->GetGlobalTransform(Hierarchy->GetIndex(FRigElementKey(Control, ERigElementType::Control)));
+			const FTransform Wanted(bInMatchRotation ? Goal->GetRotation() : Current.GetRotation(), Goal->GetLocation(), Current.GetScale3D());
+			KeyRigOutput(*ControlRig, { Control }, { { Control, Wanted } });
+			continue;
+		}
+
+		// The Basic FK rig: the root and the pelvis (a child of the root) move to the target. Any other bone is reached by bending the two
+		// bones above it, in the plane they bend in now (an arm for a hand, a leg for a foot), and keeps its own turn unless asked.
+		const FRigElementKey Bone(UFKControlRig::GetControlTargetName(Control, ERigElementType::Bone), ERigElementType::Bone);
+		const FRigElementKey Parent = Hierarchy->GetFirstParent(Bone);
+		const FRigElementKey GrandParent = Parent.IsValid() ? Hierarchy->GetFirstParent(Parent) : FRigElementKey();
+		const FName ParentControl = Parent.IsValid() ? UFKControlRig::GetControlName(Parent.Name, ERigElementType::Bone) : NAME_None;
+		const FName GrandParentControl = GrandParent.IsValid() ? UFKControlRig::GetControlName(GrandParent.Name, ERigElementType::Bone) : NAME_None;
+		const bool bBend = GrandParent.IsValid() && Hierarchy->GetFirstParent(GrandParent).IsValid()
+			&& Hierarchy->Find<FRigControlElement>(FRigElementKey(ParentControl, ERigElementType::Control))
+			&& Hierarchy->Find<FRigControlElement>(FRigElementKey(GrandParentControl, ERigElementType::Control));
+		const FTransform End = Hierarchy->GetGlobalTransform(Bone);
+		const FTransform EndWanted(bInMatchRotation ? Goal->GetRotation() : End.GetRotation(), Goal->GetLocation(), End.GetScale3D());
+		if (!bBend)
+		{
+			const FTransform ParentGlobal = Parent.IsValid() ? Hierarchy->GetGlobalTransform(Parent) : FTransform::Identity;
+			KeyRigOutput(*ControlRig, { Control }, { { Control, EndWanted.GetRelativeTransform(ParentGlobal) } });
+			continue;
+		}
+		FTransform Upper = Hierarchy->GetGlobalTransform(GrandParent);
+		FTransform Lower = Hierarchy->GetGlobalTransform(Parent);
+		FTransform Tip = End;
+		AnimationCore::SolveTwoBoneIK(Upper, Lower, Tip, Lower.GetLocation(), Goal->GetLocation(), /*bAllowStretching*/ false, 1.0, 1.0);
+		Tip.SetRotation(EndWanted.GetRotation());
+		const FTransform AboveUpper = Hierarchy->GetGlobalTransform(Hierarchy->GetFirstParent(GrandParent));
+		KeyRigOutput(*ControlRig, { GrandParentControl, ParentControl, Control }, {
+			{ GrandParentControl, Upper.GetRelativeTransform(AboveUpper) },
+			{ ParentControl, Lower.GetRelativeTransform(Upper) },
+			{ Control, Tip.GetRelativeTransform(Lower) } });
+		bBent = true;
+	}
+	Sequencer->SetLocalTimeDirectly(SavedTime);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+
+	const FText Frames = StartFrame == EndFrame ? FText::Format(LOCTEXT("MatchAtFrame", "at frame {0}"), StartFrame)
+		: FText::Format(LOCTEXT("MatchOverFrames", "on frames {0} to {1}"), StartFrame, EndFrame);
+	OutMessage = FText::Format(LOCTEXT("MatchDone", "{0}'s {1} matched to {2}'s {3} {4}{5}."), RoleName, FText::FromName(Control), OtherName,
+		FText::FromName(Target), Frames, bBent ? LOCTEXT("MatchBent", " (the two bones above it bend to reach)") : FText::GetEmpty());
+	if (WorstMiss > 1.0)
+	{
+		FNumberFormattingOptions OneDecimal;
+		OneDecimal.SetMaximumFractionalDigits(1);
+		const FText Why = bFKRig
+			? LOCTEXT("MatchOutOfReach", "it is out of reach: the limb is stretched as far as it goes (move the characters closer, or move the body too)")
+			: LOCTEXT("MatchDidNotMove", "the control did not get there. If it is the IK control of a limb that is in FK (CR_Mannequin_Body's arms are, by default), key the limb's switch to IK first (arm_r_fk_ik_switch)");
+		OutMessage = FText::Format(LOCTEXT("MatchMissed", "{0} It is still {1} cm away (frame {2}): {3}."), OutMessage, FText::AsNumber(WorstMiss, &OneDecimal), WorstFrame, Why);
+	}
+	return true;
+}
+
+void FAnimBenchToolkit::MatchSelectedToOtherCharacter(bool bOverSelectionRange)
+{
+	using namespace AnimBenchToolkitPrivate;
+	if (!Sequence || !Sequence->IsPaired() || !Sequencer.IsValid())
+	{
+		ShowToast(LOCTEXT("MatchNoPair", "Match to Other Character needs a second character: Details > Character > Add Second Character."), false);
+		return;
+	}
+	const int32 OtherRole = ActiveRole == 0 ? 1 : 0;
+	const auto SelectedOf = [this](int32 Role)
+	{
+		return WithRole(Role, [this]()
+		{
+			UMovieSceneControlRigParameterSection* Section = nullptr;
+			const UControlRig* ControlRig = GetRigAndSection(Section);
+			TArray<FRigElementKey> Selected = ControlRig ? ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control) : TArray<FRigElementKey>();
+			// Only controls that place something: selecting an IK control on CR_Mannequin_Body also selects the channels on it
+			// (stretch switch, softness).
+			Selected.RemoveAll([ControlRig](const FRigElementKey& Key)
+			{
+				const FRigControlElement* Control = ControlRig->GetHierarchy()->Find<FRigControlElement>(Key);
+				return !Control || !AnimBenchToolkitPrivate::IsTransformControl(*Control);
+			});
+			return Selected;
+		});
+	};
+	const TArray<FRigElementKey> Moving = SelectedOf(ActiveRole);
+	const TArray<FRigElementKey> Targets = SelectedOf(OtherRole);
+	if (Moving.Num() != 1 || Targets.Num() != 1)
+	{
+		ShowToast(FText::Format(LOCTEXT("MatchSelect",
+			"Select one control on each character: first the one to reach ({1}'s hand, say), then Ctrl+click the one to move. The control clicked last moves; its character is the active one ({0} now)."),
+			FText::FromName(Sequence->GetRoleName(ActiveRole)), FText::FromName(Sequence->GetRoleName(OtherRole))), false);
+		return;
+	}
+
+	int32 Start = -1, End = -1;
+	if (bOverSelectionRange)
+	{
+		const TRange<FFrameNumber> Range = Sequencer->GetSelectionRange();
+		if (Range.IsEmpty() || !Range.GetLowerBound().IsClosed() || !Range.GetUpperBound().IsClosed())
+		{
+			ShowToast(LOCTEXT("MatchNoRange", "Set a selection range first: in the timeline, put the playhead on the first frame and press I, then on the last frame and press O."), false);
+			return;
+		}
+		const UMovieScene* MovieScene = Sequence->GetMovieScene();
+		Start = FFrameRate::TransformTime(FFrameTime(Range.GetLowerBoundValue()), MovieScene->GetTickResolution(), MovieScene->GetDisplayRate()).RoundToFrame().Value;
+		End = FFrameRate::TransformTime(FFrameTime(Range.GetUpperBoundValue()), MovieScene->GetTickResolution(), MovieScene->GetDisplayRate()).RoundToFrame().Value;
+	}
+
+	FText Message;
+	const bool bDone = MatchToOtherCharacter(Moving[0].Name, Targets[0].Name, bMatchRotation, Start, End, Message);
+	ShowToast(Message, bDone);
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakeMatchMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
+	MenuBuilder.BeginSection("Match", LOCTEXT("MatchSection", "Match to Other Character"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("MatchRotation", "Match Rotation Too"),
+		LOCTEXT("MatchRotationTooltip", "Also turn the control the way the other character's control is turned. Off: only its location is matched, it keeps its own turn."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateSPLambda(this, [this]() { bMatchRotation = !bMatchRotation; }),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSPLambda(this, [this]() { return bMatchRotation; })),
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton);
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("MatchOverRange", "Keep Matched Over the Selection Range"),
+		LOCTEXT("MatchOverRangeTooltip", "Match on every frame of the timeline's selection range (set it with I and O), so the contact holds while both characters move: a hand stays on a shoulder."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Snap"),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { MatchSelectedToOtherCharacter(/*bOverSelectionRange*/ true); })));
+	MenuBuilder.EndSection();
+	return MenuBuilder.MakeWidget();
+}
+
+//------------------------------------------------------------------------------------------------
 // Setup
 //------------------------------------------------------------------------------------------------
 
@@ -385,7 +1117,7 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 
 	// The Sequencer needs the toolkit host (for the edit mode manager), so it is created once the host exists.
 	CreateSequencer();
-	SetupCharacter();
+	SetupAllCharacters();
 
 	// Onion skin and trajectories, drawn by the viewport.
 	ViewAids = MakeUnique<FAnimBenchViewAids>(*this);
@@ -482,7 +1214,7 @@ void FAnimBenchToolkit::SetupCharacter()
 		return;
 	}
 
-	AActor* Character = PreviewCharacter.Get();
+	AActor* Character = RoleCharacter();
 	if (!Character)
 	{
 		Character = SpawnPreviewCharacter();
@@ -493,17 +1225,18 @@ void FAnimBenchToolkit::SetupCharacter()
 	}
 
 	UMovieScene* MovieScene = Sequence->GetMovieScene();
-	if (!Sequence->CharacterBindingId.IsValid() || !MovieScene->FindPossessable(Sequence->CharacterBindingId))
+	if (!RoleBinding().IsValid() || !MovieScene->FindPossessable(RoleBinding()))
 	{
 		Sequence->Modify();
-		Sequence->CharacterBindingId = MovieScene->AddPossessable(TEXT("Character"), Character->GetClass());
+		const FString Name = Sequence->IsPaired() ? Sequence->GetRoleName(ActiveRole).ToString() : FString(TEXT("Character"));
+		RoleBinding() = MovieScene->AddPossessable(Name, Character->GetClass());
 	}
 
 	// Rebind the live character to the saved binding and let Sequencer re-resolve it.
-	Sequence->SetPreviewCharacter(Character);
+	Sequence->SetPreviewCharacter(ActiveRole, Character);
 	Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
 
-	const TArray<UMovieSceneTrack*> RigTracks = MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId);
+	const TArray<UMovieSceneTrack*> RigTracks = MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding());
 	if (RigTracks.IsEmpty())
 	{
 		AddControlRigTrack();
@@ -512,7 +1245,7 @@ void FAnimBenchToolkit::SetupCharacter()
 	{
 		EnsureRigTrackIsValid(Cast<UMovieSceneControlRigParameterTrack>(RigTracks[0]));
 		// Picks up helper patterns changed in Project Settings, and a Show Helper Controls set from Python while the tab was closed.
-		for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+		for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
 		{
 			ApplyHelperControlMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
 		}
@@ -520,22 +1253,39 @@ void FAnimBenchToolkit::SetupCharacter()
 
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	ActivateControlRigEditMode();
-	ApplyStartCamera();
+	if (ActiveRole == 0)
+	{
+		ApplyStartCamera();
+	}
+}
+
+void FAnimBenchToolkit::SetupAllCharacters()
+{
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
+	{
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		SetupCharacter();
+	}
+	if (Sequence && Sequence->IsPaired())
+	{
+		NameRoleBindings();
+		FrameCharacter();
+	}
 }
 
 AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
 {
-	USkeletalMesh* Mesh = Sequence->PreviewMesh.LoadSynchronous();
+	USkeletalMesh* Mesh = RoleMesh().LoadSynchronous();
 	if (!Mesh)
 	{
 		// The viewport says so too (GetViewportMessage). No mesh yet is the normal state of a new asset; a mesh that does not load is not.
-		if (Sequence->PreviewMesh.IsNull())
+		if (RoleMesh().IsNull())
 		{
 			UE_LOG(LogAnimBench, Log, TEXT("%s has no Preview Mesh yet. Pick one in the Details panel."), *GetNameSafe(Sequence));
 		}
 		else
 		{
-			UE_LOG(LogAnimBench, Warning, TEXT("%s: the Preview Mesh %s could not be loaded. Pick another one in the Details panel."), *GetNameSafe(Sequence), *Sequence->PreviewMesh.ToString());
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: the Preview Mesh %s could not be loaded. Pick another one in the Details panel."), *GetNameSafe(Sequence), *RoleMesh().ToString());
 		}
 		return nullptr;
 	}
@@ -556,19 +1306,20 @@ AActor* FAnimBenchToolkit::SpawnPreviewCharacter()
 	MeshComponent->SetUpdateAnimationInEditor(true);
 	MeshComponent->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 
-	PreviewCharacter = Character;
+	RoleCharacterSlot() = Character;
 	return Character;
 }
 
 USkeletalMeshComponent* FAnimBenchToolkit::GetPreviewMeshComponent() const
 {
-	const ASkeletalMeshActor* Character = Cast<ASkeletalMeshActor>(PreviewCharacter.Get());
+	const ASkeletalMeshActor* Character = Cast<ASkeletalMeshActor>(RoleCharacter());
 	return Character ? Character->GetSkeletalMeshComponent() : nullptr;
 }
 
 FText FAnimBenchToolkit::GetViewportMessage() const
 {
-	if (PreviewCharacter.IsValid() || !Sequence)
+	// The first character's: the second one is only added once there is a first.
+	if (GetRoleMeshComponent(0) || !Sequence)
 	{
 		return FText::GetEmpty();
 	}
@@ -594,11 +1345,11 @@ void FAnimBenchToolkit::AddControlRigTrack(bool bAskIfRigDoesNotFit, bool bSkipF
 		return;
 	}
 
-	if (Sequence->ControlRig.IsValid())
+	if (RoleRig().IsValid())
 	{
 		// Forced: without it nothing is loaded while the editor is busy loading in the background (it returns nothing instead).
-		const FControlRigAssetStrongReference Rig = Sequence->ControlRig.LoadStrongReference(/*bForceLoad*/ true);
-		const FText RigName = AnimBenchRigs::GetRigDisplayName(Sequence->ControlRig);
+		const FControlRigAssetStrongReference Rig = RoleRig().LoadStrongReference(/*bForceLoad*/ true);
+		const FText RigName = AnimBenchRigs::GetRigDisplayName(RoleRig());
 		const FText MeshName = FText::FromString(GetNameSafe(MeshComponent->GetSkeletalMeshAsset()));
 
 		FText WhyNot;
@@ -606,7 +1357,7 @@ void FAnimBenchToolkit::AddControlRigTrack(bool bAskIfRigDoesNotFit, bool bSkipF
 		bool bUserChoseFK = false;
 		if (!Rig.IsValid())
 		{
-			WhyNot = FText::Format(LOCTEXT("RigNotLoaded", "{0} could not be loaded."), FText::FromString(Sequence->ControlRig.ToSoftObjectPath().ToString()));
+			WhyNot = FText::Format(LOCTEXT("RigNotLoaded", "{0} could not be loaded."), FText::FromString(RoleRig().ToSoftObjectPath().ToString()));
 		}
 		else if (Rig.IsRigModule())
 		{
@@ -650,7 +1401,7 @@ void FAnimBenchToolkit::AddControlRigTrack(bool bAskIfRigDoesNotFit, bool bSkipF
 
 		// Empty means the FK rig, so the Details panel shows what is really used.
 		Sequence->Modify();
-		Sequence->ControlRig = FControlRigAssetSoftReference();
+		RoleRig() = FControlRigAssetSoftReference();
 	}
 
 	FText Ignored;
@@ -664,7 +1415,7 @@ FAnimBenchToolkit::ERigBuildResult FAnimBenchToolkit::BuildRigTrack(const FContr
 	UMovieScene* MovieScene = Sequence->GetMovieScene();
 	USkeletalMesh* Mesh = MeshComponent.GetSkeletalMeshAsset();
 
-	UMovieSceneControlRigParameterTrack* Track = Cast<UMovieSceneControlRigParameterTrack>(MovieScene->AddTrack(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId));
+	UMovieSceneControlRigParameterTrack* Track = Cast<UMovieSceneControlRigParameterTrack>(MovieScene->AddTrack(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()));
 	if (!Track)
 	{
 		OutWhyNot = LOCTEXT("RigTrackFailed", "The track could not be created.");
@@ -713,7 +1464,7 @@ FAnimBenchToolkit::ERigBuildResult FAnimBenchToolkit::BuildRigTrack(const FContr
 	ApplyHelperControlMask(Track);
 
 	Sequence->Modify();
-	Sequence->RigSkeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
+	RoleRigSkeleton() = Mesh ? Mesh->GetSkeleton() : nullptr;
 
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 	Sequencer->ObjectImplicitlyAdded(ControlRig);
@@ -726,7 +1477,7 @@ void FAnimBenchToolkit::RemoveRigTracks()
 	UMovieScene* MovieScene = Sequence->GetMovieScene();
 	FControlRigEditMode* EditMode = static_cast<FControlRigEditMode*>(GetEditorModeManager().GetActiveMode(FControlRigEditMode::ModeName));
 
-	for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
 	{
 		UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig();
 		if (ControlRig && EditMode)
@@ -741,7 +1492,7 @@ void FAnimBenchToolkit::RemoveRigTracks()
 	}
 
 	Sequence->Modify();
-	Sequence->RigSkeleton = nullptr;
+	RoleRigSkeleton() = nullptr;
 }
 
 void FAnimBenchToolkit::RebuildRigTrack(bool bAskIfRigDoesNotFit, bool bSkipFitCheck)
@@ -751,16 +1502,18 @@ void FAnimBenchToolkit::RebuildRigTrack(bool bAskIfRigDoesNotFit, bool bSkipFitC
 	AddControlRigTrack(bAskIfRigDoesNotFit, bSkipFitCheck);
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	ActivateControlRigEditMode();
+	// A new rig has no keys, so a placed character without clips needs its placement keyed again.
+	ApplyRolePlacement();
 }
 
 bool FAnimBenchToolkit::HasRigTrack() const
 {
-	return !Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId).IsEmpty();
+	return !Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()).IsEmpty();
 }
 
 bool FAnimBenchToolkit::RigTrackHasKeys() const
 {
-	for (const UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (const UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
 	{
 		for (const UMovieSceneSection* Section : Track->GetAllSections())
 		{
@@ -775,7 +1528,7 @@ bool FAnimBenchToolkit::RigTrackHasKeys() const
 
 FControlRigAssetSoftReference FAnimBenchToolkit::GetCurrentRig() const
 {
-	for (const UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (const UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
 	{
 		const UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig();
 		if (ControlRig && !Cast<UFKControlRig>(ControlRig))
@@ -799,7 +1552,7 @@ void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrac
 
 	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
 	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
-	const USkeleton* RecordedSkeleton = Sequence->RigSkeleton.LoadSynchronous();
+	const USkeleton* RecordedSkeleton = RoleRigSkeleton().LoadSynchronous();
 	const bool bFits = !RecordedSkeleton || !Mesh || RecordedSkeleton == Mesh->GetSkeleton();
 	const bool bLayered = IsLayeredRig(ControlRig);
 
@@ -807,7 +1560,7 @@ void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrac
 	{
 		if (!RecordedSkeleton && Mesh)
 		{
-			Sequence->RigSkeleton = Mesh->GetSkeleton(); // an asset from before this was recorded: assume the rig was made for this mesh
+			RoleRigSkeleton() = Mesh->GetSkeleton(); // an asset from before this was recorded: assume the rig was made for this mesh
 		}
 		return;
 	}
@@ -817,6 +1570,7 @@ void FAnimBenchToolkit::EnsureRigTrackIsValid(UMovieSceneControlRigParameterTrac
 	{
 		RemoveRigTracks();
 		AddControlRigTrack();
+		ApplyRolePlacement();
 		return;
 	}
 
@@ -892,7 +1646,7 @@ bool FAnimBenchToolkit::ApplyHelperControlMask(UMovieSceneControlRigParameterTra
 	}
 
 	// Controls that are not helpers are left as they are, so masks set in Sequencer by hand are kept.
-	const bool bShow = Sequence->bShowHelperControls;
+	const bool bShow = RoleShowHelpers();
 	bool bChanged = false;
 	for (UMovieSceneSection* BaseSection : Track->GetAllSections())
 	{
@@ -957,14 +1711,14 @@ void FAnimBenchToolkit::SyncFKControlsActiveWithMask(UMovieSceneControlRigParame
 
 void FAnimBenchToolkit::SetShowHelperControls(bool bShow)
 {
-	if (!Sequence || Sequence->bShowHelperControls == bShow)
+	if (!Sequence || RoleShowHelpers() == bShow)
 	{
 		return;
 	}
 	const FScopedTransaction Transaction(bShow ? LOCTEXT("ShowHelpers", "Show Helper Controls") : LOCTEXT("HideHelpers", "Hide Helper Controls"));
 	Sequence->Modify();
-	Sequence->bShowHelperControls = bShow;
-	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	RoleShowHelpers() = bShow;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
 	{
 		ApplyHelperControlMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
 	}
@@ -977,7 +1731,7 @@ void FAnimBenchToolkit::SetShowHelperControls(bool bShow)
 TArray<UMovieSceneSection*> FAnimBenchToolkit::FindAnimationClipsNotFor(const USkeleton* Skeleton) const
 {
 	TArray<UMovieSceneSection*> Clips;
-	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), RoleBinding()))
 	{
 		for (UMovieSceneSection* Section : Track->GetAllSections())
 		{
@@ -1030,9 +1784,10 @@ bool FAnimBenchToolkit::ChangePreviewMesh(USkeletalMesh* NewMesh, bool bInteract
 		// No character yet (a new asset without a mesh): build the whole thing.
 		const FScopedTransaction Transaction(LOCTEXT("SetMeshTransaction", "Set Preview Mesh"));
 		Sequence->Modify();
-		Sequence->PreviewMesh = NewMesh;
+		RoleMesh() = NewMesh;
 		SetupCharacter();
-		return PreviewCharacter.IsValid();
+		ApplyRolePlacement();
+		return (RoleCharacter() != nullptr);
 	}
 
 	const USkeletalMesh* OldMesh = MeshComponent->GetSkeletalMeshAsset();
@@ -1069,7 +1824,7 @@ bool FAnimBenchToolkit::ChangePreviewMesh(USkeletalMesh* NewMesh, bool bInteract
 
 	const FScopedTransaction Transaction(LOCTEXT("ChangeMeshTransaction", "Change Preview Mesh"));
 	Sequence->Modify();
-	Sequence->PreviewMesh = NewMesh;
+	RoleMesh() = NewMesh;
 	MeshComponent->SetSkeletalMeshAsset(NewMesh);
 
 	if (!bSameSkeleton)
@@ -1083,13 +1838,14 @@ bool FAnimBenchToolkit::ChangePreviewMesh(USkeletalMesh* NewMesh, bool bInteract
 
 bool FAnimBenchToolkit::ChangeControlRig(const FControlRigAssetSoftReference& NewRig, bool bInteractive, bool bUseEvenIfItDoesNotFit)
 {
-	if (!PreviewCharacter.IsValid())
+	if (!(RoleCharacter() != nullptr))
 	{
 		// No character yet: remember the rig; it is built with the character.
 		const FScopedTransaction Transaction(LOCTEXT("SetRigTransaction", "Set Control Rig"));
 		Sequence->Modify();
-		Sequence->ControlRig = NewRig;
+		RoleRig() = NewRig;
 		SetupCharacter();
+		ApplyRolePlacement();
 		return true;
 	}
 
@@ -1109,7 +1865,7 @@ bool FAnimBenchToolkit::ChangeControlRig(const FControlRigAssetSoftReference& Ne
 
 	const FScopedTransaction Transaction(LOCTEXT("ChangeRigTransaction", "Change Control Rig"));
 	Sequence->Modify();
-	Sequence->ControlRig = NewRig;
+	RoleRig() = NewRig;
 	RebuildRigTrack(/*bAskIfRigDoesNotFit*/ bInteractive, /*bSkipFitCheck*/ bUseEvenIfItDoesNotFit);
 	return true;
 }
@@ -1224,52 +1980,37 @@ void FAnimBenchToolkit::SyncCharacterWithAsset()
 		return;
 	}
 
+	// The preview characters are not part of the asset, so undo does not touch them. Match them to the asset: a role can have come or
+	// gone (Add Second Character undone or redone), and each role's mesh and rig tracks can have changed.
 	FControlRigEditMode* EditMode = static_cast<FControlRigEditMode*>(GetEditorModeManager().GetActiveMode(FControlRigEditMode::ModeName));
-	USkeletalMesh* Mesh = Sequence->PreviewMesh.LoadSynchronous();
-
-	// The preview character is not part of the asset, so undo does not touch it. Match it to the asset.
-	if (!Mesh)
+	const int32 NumRoles = Sequence->GetNumRoles();
+	const bool bRolesChanged = PreviewCharacters.Num() > NumRoles;
+	for (int32 Role = NumRoles; Role < PreviewCharacters.Num(); ++Role)
 	{
-		// Back to before there was a character.
-		if (EditMode)
+		if (AActor* Character = PreviewCharacters[Role].Get())
 		{
-			for (UControlRig* ControlRig : EditMode->GetControlRigsArray(false))
-			{
-				EditMode->RemoveControlRig(ControlRig);
-			}
-		}
-		if (AActor* Character = PreviewCharacter.Get())
-		{
-			Sequence->SetPreviewCharacter(nullptr);
 			Character->Destroy();
 		}
-		PreviewCharacter.Reset();
-		Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
-		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::Unknown);
-		return;
+		Sequence->SetPreviewCharacter(Role, nullptr);
 	}
-
-	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
-	if (!MeshComponent)
+	if (bRolesChanged)
 	{
-		SetupCharacter();
-		return;
+		PreviewCharacters.SetNum(NumRoles);
 	}
-	if (MeshComponent->GetSkeletalMeshAsset() != Mesh)
-	{
-		MeshComponent->SetSkeletalMeshAsset(Mesh);
-	}
+	ActiveRole = FMath::Clamp(ActiveRole, 0, NumRoles - 1);
 
+	// Every role's rigs first: a rig the edit mode holds that no track has any more stops driving its character.
 	TArray<UControlRig*> TrackRigs;
-	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (int32 Role = 0; Role < NumRoles; ++Role)
 	{
-		if (UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig())
+		for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->RoleBindingId(Role)))
 		{
-			TrackRigs.Add(ControlRig);
+			if (UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig())
+			{
+				TrackRigs.Add(ControlRig);
+			}
 		}
 	}
-
-	// A rig whose track was undone away stops driving the character; a rig whose track came back is bound to it again.
 	if (EditMode)
 	{
 		for (UControlRig* ControlRig : EditMode->GetControlRigsArray(false))
@@ -1284,30 +2025,68 @@ void FAnimBenchToolkit::SyncCharacterWithAsset()
 			}
 		}
 	}
-	for (UControlRig* ControlRig : TrackRigs)
+
+	bool bNewCharacter = false;
+	for (int32 Role = 0; Role < NumRoles; ++Role)
 	{
-		if (!ControlRig->GetObjectBinding().IsValid())
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		USkeletalMesh* Mesh = RoleMesh().LoadSynchronous();
+		if (!Mesh)
 		{
-			ControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
+			// Back to before there was a character.
+			if (AActor* Character = RoleCharacter())
+			{
+				Sequence->SetPreviewCharacter(Role, nullptr);
+				Character->Destroy();
+			}
+			RoleCharacterSlot().Reset();
+			continue;
 		}
-		if (ControlRig->GetObjectBinding()->GetBoundObject() != MeshComponent)
+
+		USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+		if (!MeshComponent)
 		{
-			ControlRig->GetObjectBinding()->BindToObject(MeshComponent);
-			ControlRig->GetDataSourceRegistry()->RegisterDataSource(UControlRig::OwnerComponent, MeshComponent);
-			ControlRig->Initialize();
+			SetupCharacter();
+			bNewCharacter = true;
+			continue;
 		}
+		if (MeshComponent->GetSkeletalMeshAsset() != Mesh)
+		{
+			MeshComponent->SetSkeletalMeshAsset(Mesh);
+		}
+
+		// A rig whose track came back is bound to its character again.
+		for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
+		{
+			UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig();
+			if (!ControlRig)
+			{
+				continue;
+			}
+			if (!ControlRig->GetObjectBinding().IsValid())
+			{
+				ControlRig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
+			}
+			if (ControlRig->GetObjectBinding()->GetBoundObject() != MeshComponent)
+			{
+				ControlRig->GetObjectBinding()->BindToObject(MeshComponent);
+				ControlRig->GetDataSourceRegistry()->RegisterDataSource(UControlRig::OwnerComponent, MeshComponent);
+				ControlRig->Initialize();
+			}
+			// Undo can change a section's control mask (Show Helper Controls); the FK rig's active flags are not part of the asset.
+			SyncFKControlsActiveWithMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
+		}
+		Sequence->SetPreviewCharacter(Role, RoleCharacter());
 	}
 
-	// Undo can change a section's control mask (Show Helper Controls); the FK rig's active flags are not part of the asset.
-	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
-	{
-		SyncFKControlsActiveWithMask(Cast<UMovieSceneControlRigParameterTrack>(Track));
-	}
-
-	Sequence->SetPreviewCharacter(PreviewCharacter.Get());
 	Sequencer->GetEvaluationState()->ClearObjectCaches(*Sequencer);
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 	ActivateControlRigEditMode();
+	ListenToRigSelection();
+	if ((bRolesChanged || bNewCharacter) && DetailsView.IsValid())
+	{
+		DetailsView->ForceRefresh();
+	}
 }
 
 //------------------------------------------------------------------------------------------------
@@ -1333,26 +2112,43 @@ void FAnimBenchToolkit::ActivateControlRigEditMode()
 		EditMode->Enter();
 	}
 
+	// Every character's rig: both characters of a pair are posed in one viewport.
 	UMovieScene* MovieScene = Sequence->GetMovieScene();
-	for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (int32 Role = 0; Role < Sequence->GetNumRoles(); ++Role)
 	{
-		if (UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig())
+		for (UMovieSceneTrack* Track : MovieScene->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->RoleBindingId(Role)))
 		{
-			EditMode->AddControlRigObject(ControlRig, Sequencer);
+			if (UControlRig* ControlRig = Cast<UMovieSceneControlRigParameterTrack>(Track)->GetControlRig())
+			{
+				EditMode->AddControlRigObject(ControlRig, Sequencer);
+			}
 		}
 	}
+	ListenToRigSelection();
 }
 
 void FAnimBenchToolkit::FrameCharacter()
 {
-	AActor* Character = PreviewCharacter.Get();
-	if (Character && ViewportWidget.IsValid())
+	// Frames both characters of a pair.
+	FBox Box(ForceInit);
+	for (const TWeakObjectPtr<AActor>& Character : PreviewCharacters)
 	{
-		FBox Box = Character->GetComponentsBoundingBox(true);
-		if (Box.IsValid)
+		if (Character.IsValid())
 		{
-			ViewportWidget->GetAnimBenchViewportClient()->FrameBounds(FBoxSphereBounds(Box));
+			// The mesh's bounds follow the pose (a placed character's root is moved, its actor is not).
+			if (const USkeletalMeshComponent* Mesh = Cast<ASkeletalMeshActor>(Character.Get()) ? Cast<ASkeletalMeshActor>(Character.Get())->GetSkeletalMeshComponent() : nullptr)
+			{
+				Box += Mesh->CalcBounds(Mesh->GetComponentTransform()).GetBox();
+			}
+			else
+			{
+				Box += Character->GetComponentsBoundingBox(true);
+			}
 		}
+	}
+	if (Box.IsValid && ViewportWidget.IsValid())
+	{
+		ViewportWidget->GetAnimBenchViewportClient()->FrameBounds(FBoxSphereBounds(Box));
 	}
 }
 
@@ -1622,7 +2418,7 @@ void FAnimBenchToolkit::ApplyExportSettings(UAnimSequence& Target)
 {
 	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
 
-	Target.bEnableRootMotion = Settings.bEnableRootMotion;
+	Target.bEnableRootMotion = Sequence->GetRoleEnableRootMotion(ActiveRole);
 	Target.RootMotionRootLock = Settings.RootMotionRootLock;
 	Target.bForceRootLock = Settings.bForceRootLock;
 	Target.bLoop = Settings.bLoop;
@@ -1729,10 +2525,10 @@ namespace AnimBenchToolkitPrivate
 
 	/** The sections of one kind of timing track on the character. */
 	template <typename TrackType, typename SectionType>
-	TArray<const SectionType*> GetTimingSections(const UAnimBenchSequence& Sequence)
+	TArray<const SectionType*> GetTimingSections(const UAnimBenchSequence& Sequence, const FGuid& BindingId)
 	{
 		TArray<const SectionType*> Result;
-		for (const UMovieSceneTrack* Track : Sequence.GetMovieScene()->FindTracks(TrackType::StaticClass(), Sequence.CharacterBindingId))
+		for (const UMovieSceneTrack* Track : Sequence.GetMovieScene()->FindTracks(TrackType::StaticClass(), BindingId))
 		{
 			for (const UMovieSceneSection* Section : Track->GetAllSections())
 			{
@@ -1750,8 +2546,8 @@ void FAnimBenchToolkit::WriteNotifiesAndSyncMarkers(UAnimSequence& Target)
 {
 	using namespace AnimBenchToolkitPrivate;
 
-	const TArray<const UAnimBenchNotifySection*> Notifies = GetTimingSections<UAnimBenchNotifyTrack, UAnimBenchNotifySection>(*Sequence);
-	const TArray<const UAnimBenchMarkerSection*> SyncMarkers = GetTimingSections<UAnimBenchSyncMarkerTrack, UAnimBenchMarkerSection>(*Sequence);
+	const TArray<const UAnimBenchNotifySection*> Notifies = GetTimingSections<UAnimBenchNotifyTrack, UAnimBenchNotifySection>(*Sequence, RoleBinding());
+	const TArray<const UAnimBenchMarkerSection*> SyncMarkers = GetTimingSections<UAnimBenchSyncMarkerTrack, UAnimBenchMarkerSection>(*Sequence, RoleBinding());
 
 	const bool bHasTrack = Target.AnimNotifyTracks.ContainsByPredicate([](const FAnimNotifyTrack& Track) { return Track.TrackName == AnimBenchNotifyTrack; });
 	if (bHasTrack)
@@ -1865,7 +2661,7 @@ void FAnimBenchToolkit::WriteMontageSections(UAnimMontage& Montage, float Length
 	struct FWanted { FName Name; float Time; };
 	TArray<FWanted> Wanted;
 	TSet<FName> WantedNames;
-	for (const UAnimBenchMarkerSection* Section : GetTimingSections<UAnimBenchMontageSectionTrack, UAnimBenchMarkerSection>(*Sequence))
+	for (const UAnimBenchMarkerSection* Section : GetTimingSections<UAnimBenchMontageSectionTrack, UAnimBenchMarkerSection>(*Sequence, RoleBinding()))
 	{
 		const float Time = static_cast<float>(SecondsIntoExport(Section->GetInclusiveStartFrame()));
 		if (Section->MarkerName.IsNone() || Time < 0.0f || Time > Length || WantedNames.Contains(Section->MarkerName))
@@ -1954,9 +2750,31 @@ void FAnimBenchToolkit::WriteMontageSections(UAnimMontage& Montage, float Length
 
 TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExport()
 {
+	// Every character of a pair is exported, so every one is checked; their lines are labelled with the role.
+	TArray<FAnimBenchCheckResult> Results;
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
+	{
+		Results.Append(WithRole(Role, [this]() { return CheckExportForRole(); }));
+	}
+	AnimBenchChecks::Sort(Results);
+	return Results;
+}
+
+TArray<UMovieSceneSection*> FAnimBenchToolkit::GetRoleRigSections() const
+{
+	TArray<UMovieSceneSection*> Sections;
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
+	{
+		Sections.Append(Track->GetAllSections());
+	}
+	return Sections;
+}
+
+TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExportForRole()
+{
 	using namespace AnimBenchToolkitPrivate;
 	TArray<FAnimBenchCheckResult> Results;
-	const FString Label = Sequence->GetPathName();
+	const FString Label = Sequence->IsPaired() ? FString::Printf(TEXT("%s [%s]"), *Sequence->GetPathName(), *Sequence->GetRoleName(ActiveRole).ToString()) : Sequence->GetPathName();
 	const FAnimBenchExportSettings& Settings = Sequence->ExportSettings;
 	const UMovieScene* MovieScene = Sequence->GetMovieScene();
 	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
@@ -2011,10 +2829,10 @@ TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExport()
 	}
 
 	// The timing tracks.
-	const TArray<const UAnimBenchNotifySection*> Notifies = GetTimingSections<UAnimBenchNotifyTrack, UAnimBenchNotifySection>(*Sequence);
-	const TArray<const UAnimBenchMarkerSection*> SyncMarkers = GetTimingSections<UAnimBenchSyncMarkerTrack, UAnimBenchMarkerSection>(*Sequence);
+	const TArray<const UAnimBenchNotifySection*> Notifies = GetTimingSections<UAnimBenchNotifyTrack, UAnimBenchNotifySection>(*Sequence, RoleBinding());
+	const TArray<const UAnimBenchMarkerSection*> SyncMarkers = GetTimingSections<UAnimBenchSyncMarkerTrack, UAnimBenchMarkerSection>(*Sequence, RoleBinding());
 	const TArray<const UAnimBenchMarkerSection*> MontageSections = Settings.bExportMontage
-		? GetTimingSections<UAnimBenchMontageSectionTrack, UAnimBenchMarkerSection>(*Sequence) : TArray<const UAnimBenchMarkerSection*>();
+		? GetTimingSections<UAnimBenchMontageSectionTrack, UAnimBenchMarkerSection>(*Sequence, RoleBinding()) : TArray<const UAnimBenchMarkerSection*>();
 
 	for (const UAnimBenchNotifySection* Notify : Notifies)
 	{
@@ -2073,7 +2891,7 @@ TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExport()
 	{
 		int32 Outside = 0;
 		int32 FirstFrame = INDEX_NONE;
-		for (const UMovieSceneSection* Section : MovieScene->GetAllSections())
+		for (const UMovieSceneSection* Section : GetRoleRigSections())
 		{
 			const UMovieSceneControlRigParameterSection* RigSection = Cast<UMovieSceneControlRigParameterSection>(Section);
 			if (!RigSection)
@@ -2107,7 +2925,7 @@ TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExport()
 		const FReferenceSkeleton& RefSkeleton = Skeleton->GetReferenceSkeleton();
 		struct FStretch { FName Bone; double Percent; FFrameNumber At; };
 		TArray<FStretch> Stretched;
-		for (UMovieSceneSection* Section : MovieScene->GetAllSections())
+		for (UMovieSceneSection* Section : GetRoleRigSections())
 		{
 			UMovieSceneControlRigParameterSection* RigSection = Cast<UMovieSceneControlRigParameterSection>(Section);
 			if (!RigSection)
@@ -2186,7 +3004,7 @@ TArray<FAnimBenchCheckResult> FAnimBenchToolkit::CheckExport()
 		{
 			FAnimBenchMotionSettings Motion;
 			Motion.bLoop = Settings.bLoop;
-			Motion.bEnableRootMotion = Settings.bEnableRootMotion;
+			Motion.bEnableRootMotion = Sequence->GetRoleEnableRootMotion(ActiveRole);
 			Motion.bForceRootLock = Settings.bForceRootLock;
 			Motion.bHasSyncMarkers = !SyncMarkers.IsEmpty();
 			Motion.FrameOffset = ToFrame(Start);
@@ -2265,14 +3083,43 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeExportMenu()
 	return MenuBuilder.MakeWidget();
 }
 
+UAnimSequence* FAnimBenchToolkit::FindOrCreateExportTarget(const FString& PackageName)
+{
+	const USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
+	const FString ObjectPath = PackageName + TEXT(".") + AssetName;
+	UAnimSequence* Target = LoadObject<UAnimSequence>(nullptr, *ObjectPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!Target && Mesh && Mesh->GetSkeleton())
+	{
+		UAnimSequenceFactory* Factory = NewObject<UAnimSequenceFactory>();
+		Factory->TargetSkeleton = Mesh->GetSkeleton();
+		Factory->PreviewSkeletalMesh = Mesh;
+
+		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
+		Target = Cast<UAnimSequence>(AssetTools.CreateAsset(AssetName, FPackageName::GetLongPackagePath(PackageName), UAnimSequence::StaticClass(), Factory));
+	}
+	return Target;
+}
+
+FString FAnimBenchToolkit::GetRoleExportName(const FString& BaseName) const
+{
+	return Sequence && Sequence->IsPaired() ? BaseName + TEXT("_") + Sequence->GetRoleName(ActiveRole).ToString() : BaseName;
+}
+
 void FAnimBenchToolkit::Export()
 {
-	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
-	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
-	if (!Mesh || !Mesh->GetSkeleton())
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
 	{
-		AnimBenchToolkitPrivate::ShowToast(LOCTEXT("ExportNoMesh", "There is no character to export. Set a Preview Mesh first."), false);
-		return;
+		const USkeletalMeshComponent* MeshComponent = GetRoleMeshComponent(Role);
+		const USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+		if (!Mesh || !Mesh->GetSkeleton())
+		{
+			AnimBenchToolkitPrivate::ShowToast(Sequence->IsPaired()
+				? FText::Format(LOCTEXT("ExportNoRoleMesh", "{0} has no character to export. Set its Preview Mesh first."), FText::FromName(Sequence->GetRoleName(Role)))
+				: LOCTEXT("ExportNoMesh", "There is no character to export. Set a Preview Mesh first."), false);
+			return;
+		}
 	}
 
 	if (GetDefault<UAnimBenchSettings>()->bCheckBeforeExport && !ConfirmExportChecks())
@@ -2282,9 +3129,11 @@ void FAnimBenchToolkit::Export()
 
 	const FString SequencePackage = Sequence->GetOutermost()->GetName();
 	FSaveAssetDialogConfig Config;
-	Config.DialogTitleOverride = LOCTEXT("ExportDialogTitle", "Export to Animation Sequence");
 	// Next to the AnimBench Sequence, named after it with Epic's AS_ prefix. Exporting again to the same name overwrites it (the dialog
-	// warns first).
+	// warns first). A pair exports one animation per character, named after the chosen name and the role: AS_Takedown_Attacker.
+	Config.DialogTitleOverride = Sequence->IsPaired()
+		? LOCTEXT("ExportPairDialogTitle", "Export Paired Animations (one per character: <Name>_<Role>)")
+		: LOCTEXT("ExportDialogTitle", "Export to Animation Sequence");
 	Config.DefaultPath = FPackageName::GetLongPackagePath(SequencePackage);
 	Config.DefaultAssetName = TEXT("AS_") + AnimBenchToolkitPrivate::WithoutNamingPrefix(FPackageName::GetShortName(SequencePackage));
 	Config.AssetClassNames.Add(UAnimSequence::StaticClass()->GetClassPathName());
@@ -2296,31 +3145,40 @@ void FAnimBenchToolkit::Export()
 	{
 		return; // cancelled
 	}
+	ExportAll(FPackageName::ObjectPathToPackageName(ObjectPath), /*bReport*/ true);
+}
 
-	const FString PackageName = FPackageName::ObjectPathToPackageName(ObjectPath);
-	const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
-
-	UAnimSequence* Target = LoadObject<UAnimSequence>(nullptr, *ObjectPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
-	if (!Target)
+TArray<UAnimSequence*> FAnimBenchToolkit::ExportAll(const FString& PackageName, bool bReport, FText* OutError)
+{
+	TArray<UAnimSequence*> Exported;
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
 	{
-		UAnimSequenceFactory* Factory = NewObject<UAnimSequenceFactory>();
-		Factory->TargetSkeleton = Mesh->GetSkeleton();
-		Factory->PreviewSkeletalMesh = Mesh;
-
-		IAssetTools& AssetTools = FModuleManager::LoadModuleChecked<FAssetToolsModule>("AssetTools").Get();
-		Target = Cast<UAnimSequence>(AssetTools.CreateAsset(AssetName, FPackageName::GetLongPackagePath(PackageName), UAnimSequence::StaticClass(), Factory));
+		TGuardValue<int32> Guard(ActiveRole, Role);
+		const FString RolePackage = GetRoleExportName(PackageName);
+		UAnimSequence* Target = FindOrCreateExportTarget(RolePackage);
+		FText Error;
+		FText Warning;
+		UAnimMontage* Montage = nullptr;
+		if (!Target)
+		{
+			Error = FText::Format(LOCTEXT("ExportCreateFailed", "Could not create {0}."), FText::FromString(FPackageName::GetShortName(RolePackage)));
+		}
+		const bool bSuccess = Target && ExportToAnimSequence(Target, Error, &Montage, &Warning);
+		if (bReport)
+		{
+			ReportExportResult(bSuccess, Error, Target, Montage, Warning);
+		}
+		if (!bSuccess)
+		{
+			if (OutError)
+			{
+				*OutError = Error;
+			}
+			break;
+		}
+		Exported.Add(Target);
 	}
-	if (!Target)
-	{
-		AnimBenchToolkitPrivate::ShowToast(FText::Format(LOCTEXT("ExportCreateFailed", "Could not create {0}."), FText::FromString(AssetName)), false);
-		return;
-	}
-
-	FText Error;
-	FText Warning;
-	UAnimMontage* Montage = nullptr;
-	const bool bSuccess = ExportToAnimSequence(Target, Error, &Montage, &Warning);
-	ReportExportResult(bSuccess, Error, Target, Montage, Warning);
+	return Exported;
 }
 
 void FAnimBenchToolkit::ReportExportResult(bool bSuccess, const FText& Message, UAnimSequence* Asset, UAnimMontage* Montage, const FText& Warning)
@@ -2411,6 +3269,34 @@ void FAnimBenchToolkit::ExtendToolbar()
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "AnimNotifyEditor.AnimSyncMarker"));
 
 			ToolbarBuilder.AddSeparator();
+			// Paired animations: which character the tools act on.
+			ToolbarBuilder.AddComboButton(
+				FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(), FIsActionButtonVisible::CreateSPLambda(this, [this]()
+				{
+					return Sequence && Sequence->IsPaired();
+				})),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeRoleMenu),
+				TAttribute<FText>::CreateSPLambda(this, [this]()
+				{
+					return Sequence ? FText::FromName(Sequence->GetRoleName(ActiveRole)) : FText::GetEmpty();
+				}),
+				LOCTEXT("RoleMenuTooltip", "The character the tools act on (Base Animation, Key Pose, Pose, the tween slider, the Pose Library). Selecting a control picks its character too."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.SkeletalMesh"));
+			const FIsActionButtonVisible IsPaired = FIsActionButtonVisible::CreateSPLambda(this, [this]() { return Sequence && Sequence->IsPaired(); });
+			ToolbarBuilder.AddToolBarButton(
+				FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { MatchSelectedToOtherCharacter(/*bOverSelectionRange*/ false); }),
+					FCanExecuteAction(), FIsActionChecked(), IsPaired),
+				NAME_None,
+				LOCTEXT("MatchButton", "Match"),
+				LOCTEXT("MatchTooltip", "Match to Other Character: key the selected control so it lands on the other character's selected control, at the playhead (a hand on a shoulder). Select the control to reach first, then Ctrl+click the control to move. On the Basic FK rig the two bones above it bend to reach; on other rigs, pick an IK control for a hand or foot."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Snap"));
+			ToolbarBuilder.AddComboButton(
+				FUIAction(FExecuteAction(), FCanExecuteAction(), FIsActionChecked(), IsPaired),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeMatchMenu),
+				FText::GetEmpty(),
+				LOCTEXT("MatchMenuTooltip", "Match Rotation Too, and Keep Matched Over the Selection Range."),
+				FSlateIcon(),
+				/*bInSimpleComboBox*/ true);
 			ToolbarBuilder.AddToolBarButton(
 				FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
 				{
@@ -2444,7 +3330,7 @@ void FAnimBenchToolkit::ExtendToolbar()
 				FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::FrameCharacter)),
 				NAME_None,
 				LOCTEXT("FrameCharacter", "Frame Character"),
-				LOCTEXT("FrameCharacterTooltip", "Point the camera at the character."),
+				LOCTEXT("FrameCharacterTooltip", "Point the camera at the character (both characters of a paired animation)."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"));
 
 			ToolbarBuilder.AddComboButton(
@@ -2520,21 +3406,21 @@ bool FAnimBenchToolkit::ResolveFootBones(const FName LeftFoot, const FName Right
 UMovieSceneTrack* FAnimBenchToolkit::FindOrAddCharacterTrack(const TSubclassOf<UMovieSceneTrack> TrackClass)
 {
 	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
-	if (!MovieScene || !Sequence->CharacterBindingId.IsValid())
+	if (!MovieScene || !RoleBinding().IsValid())
 	{
 		return nullptr;
 	}
 
-	if (UMovieSceneTrack* Track = MovieScene->FindTrack(TrackClass, Sequence->CharacterBindingId))
+	if (UMovieSceneTrack* Track = MovieScene->FindTrack(TrackClass, RoleBinding()))
 	{
 		return Track;
 	}
 
 	MovieScene->Modify();
-	UMovieSceneTrack* Track = MovieScene->AddTrack(TrackClass, Sequence->CharacterBindingId);
+	UMovieSceneTrack* Track = MovieScene->AddTrack(TrackClass, RoleBinding());
 	if (Track && Sequencer.IsValid())
 	{
-		Sequencer->OnAddTrack(Track, Sequence->CharacterBindingId);
+		Sequencer->OnAddTrack(Track, RoleBinding());
 	}
 	return Track;
 }
@@ -2633,7 +3519,7 @@ int32 FAnimBenchToolkit::AddFootstepNotifies(const TSubclassOf<UAnimNotify> Noti
 	}
 
 	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
-	if (!MovieScene || !Sequence->CharacterBindingId.IsValid())
+	if (!MovieScene || !RoleBinding().IsValid())
 	{
 		OutMessage = LOCTEXT("FootNoCharacter", "There is no character yet. Set a Preview Mesh first.");
 		return -1;
@@ -2642,7 +3528,7 @@ int32 FAnimBenchToolkit::AddFootstepNotifies(const TSubclassOf<UAnimNotify> Noti
 	auto FindMarkerFrames = [this, MovieScene]()
 	{
 		TArray<FFrameNumber> Frames;
-		if (const UMovieSceneTrack* Track = MovieScene->FindTrack(UAnimBenchSyncMarkerTrack::StaticClass(), Sequence->CharacterBindingId))
+		if (const UMovieSceneTrack* Track = MovieScene->FindTrack(UAnimBenchSyncMarkerTrack::StaticClass(), RoleBinding()))
 		{
 			for (const UMovieSceneSection* Section : Track->GetAllSections())
 			{
@@ -2927,6 +3813,27 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeOnionSkinMenu()
 	return MenuBuilder.MakeWidget();
 }
 
+TSharedRef<SWidget> FAnimBenchToolkit::MakeRoleMenu()
+{
+	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
+	MenuBuilder.BeginSection("Roles", LOCTEXT("RolesSection", "The tools act on"));
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
+	{
+		MenuBuilder.AddMenuEntry(
+			FText::FromName(Sequence->GetRoleName(Role)),
+			FText::FromString(Sequence->RoleMesh(Role).GetAssetName()),
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateSPLambda(this, [this, Role]() { SetActiveRole(Role); }),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateSPLambda(this, [this, Role]() { return ActiveRole == Role; })),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton);
+	}
+	MenuBuilder.EndSection();
+	return MenuBuilder.MakeWidget();
+}
+
 TSharedRef<SWidget> FAnimBenchToolkit::MakePoseMenu()
 {
 	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
@@ -2971,7 +3878,7 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 	FMenuBuilder MenuBuilder(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
 	MenuBuilder.BeginSection("BaseAnimation", LOCTEXT("BaseAnimationSection", "Build on an animation"));
 
-	if (Sequence->PreviewMesh.IsNull())
+	if (RoleMesh().IsNull())
 	{
 		MenuBuilder.AddWidget(SNew(STextBlock).Text(LOCTEXT("BaseAnimationNoMesh", "Pick a Preview Mesh first.")), FText::GetEmpty());
 	}
@@ -3000,7 +3907,7 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 		});
 		Config.OnShouldFilterAsset = FOnShouldFilterAsset::CreateSPLambda(this, [this](const FAssetData& Asset)
 		{
-			return !Sequence->CanUseAsBaseAnimation(Asset);
+			return !Sequence->CanUseAsBaseAnimation(Asset, ActiveRole);
 		});
 		Config.Filter.ClassPaths.Add(UAnimSequenceBase::StaticClass()->GetClassPathName());
 		Config.Filter.bRecursiveClasses = true;
@@ -3024,7 +3931,7 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 	}
 	MenuBuilder.EndSection();
 
-	const UMovieSceneSkeletalAnimationTrack* Track = Sequence->GetMovieScene()->FindTrack<UMovieSceneSkeletalAnimationTrack>(Sequence->CharacterBindingId);
+	const UMovieSceneSkeletalAnimationTrack* Track = Sequence->GetMovieScene()->FindTrack<UMovieSceneSkeletalAnimationTrack>(RoleBinding());
 	if (Track && !Track->GetAllSections().IsEmpty())
 	{
 		MenuBuilder.AddSeparator();
@@ -3064,7 +3971,7 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 TArray<UMovieSceneSection*> FAnimBenchToolkit::GetAllAnimationClips() const
 {
 	TArray<UMovieSceneSection*> Clips;
-	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneSkeletalAnimationTrack::StaticClass(), RoleBinding()))
 	{
 		Clips.Append(Track->GetAllSections());
 	}
@@ -3075,11 +3982,11 @@ UControlRig* FAnimBenchToolkit::GetRigAndSection(UMovieSceneControlRigParameterS
 {
 	OutSection = nullptr;
 	// The tabs (the Pose Library) are made before the character has a binding.
-	if (!Sequence || !Sequence->GetMovieScene() || !Sequence->CharacterBindingId.IsValid())
+	if (!Sequence || !Sequence->GetMovieScene() || !RoleBinding().IsValid())
 	{
 		return nullptr;
 	}
-	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), Sequence->CharacterBindingId))
+	for (UMovieSceneTrack* Track : Sequence->GetMovieScene()->FindTracks(UMovieSceneControlRigParameterTrack::StaticClass(), RoleBinding()))
 	{
 		UMovieSceneControlRigParameterTrack* RigTrack = Cast<UMovieSceneControlRigParameterTrack>(Track);
 		if (UControlRig* ControlRig = RigTrack->GetControlRig())
@@ -3249,6 +4156,15 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		return !Control || !Control->CanTreatAsAdditive();
 	});
 
+	// One undo step. A placed character (the second of a pair) does this in its own space, then is placed again by its keys (see
+	// ApplyRolePlacement).
+	const FScopedTransaction Transaction(TransactionText);
+	const bool bPlaced = IsRolePlaced();
+	if (bPlaced)
+	{
+		ApplyRolePlacement(FTransform::Identity, /*bPlaced*/ false);
+	}
+
 	// With the clips gone the pose underneath changes, so each frame is keyed again to give what it gave with them (KeyRigOutput).
 	// Keys the rig already has on other frames keep their pose the same way.
 	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
@@ -3269,7 +4185,6 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		Before.Add(CaptureRigOutput(*ControlRig, Controls));
 	}
 
-	const FScopedTransaction Transaction(TransactionText);
 	Sequence->GetMovieScene()->Modify();
 	RemoveAnimationClips(Clips);
 	Sequencer->RestorePreAnimatedState();
@@ -3288,6 +4203,10 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		Sequencer->SetLocalTimeDirectly(FFrameTime(Frames[FrameIndex]), /*bEvaluate*/ false);
 		EvaluateCharacterNow();
 		KeyRigOutput(*ControlRig, Controls, Before[FrameIndex]);
+	}
+	if (bPlaced)
+	{
+		ApplyRolePlacement(FTransform::Identity, /*bPlaced*/ true);
 	}
 
 	Sequencer->SetLocalTimeDirectly(SavedTime);
@@ -4040,6 +4959,11 @@ void FAnimBenchToolkit::SetLoopingPlayback(bool bLoop)
 	}
 }
 
+bool FAnimBenchToolkit::IsRolePlaced() const
+{
+	return Sequence && ActiveRole > 0 && Sequence->IsValidRole(ActiveRole);
+}
+
 void FAnimBenchToolkit::RemoveAllAnimationClips()
 {
 	const TArray<UMovieSceneSection*> Clips = GetAllAnimationClips();
@@ -4048,11 +4972,18 @@ void FAnimBenchToolkit::RemoveAllAnimationClips()
 		return;
 	}
 
-	// Keyed poses stay as they look; frames without keys follow the rest pose.
 	const FFrameTime SavedTime = Sequencer.IsValid() ? Sequencer->GetLocalTime().Time : FFrameTime(0);
-	const TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
-
 	const FScopedTransaction Transaction(LOCTEXT("RemoveClipsTransaction", "Remove Animation Clips"));
+
+	// A placed character (the second of a pair) does this in its own space, then is placed again by its keys (see ApplyRolePlacement).
+	const bool bPlaced = IsRolePlaced();
+	if (bPlaced)
+	{
+		ApplyRolePlacement(FTransform::Identity, /*bPlaced*/ false);
+	}
+
+	// Keyed poses stay as they look; frames without keys follow the rest pose.
+	const TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
 	Sequence->GetMovieScene()->Modify();
 	RemoveAnimationClips(Clips);
 	if (Sequencer.IsValid())
@@ -4061,19 +4992,40 @@ void FAnimBenchToolkit::RemoveAllAnimationClips()
 		Sequencer->RestorePreAnimatedState();
 		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
 		KeepKeyedPoses(KeyedPoses);
+		if (bPlaced)
+		{
+			ApplyRolePlacement(FTransform::Identity, /*bPlaced*/ true);
+		}
 		Sequencer->SetLocalTime(SavedTime, ESnapTimeMode::STM_None);
 	}
 }
 
 bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& OutError)
 {
-	// Keys the rig already has keep the pose they show: without this they would add onto the new animation, so a key holding a whole
-	// pose (from Key Pose and Remove Clips, or posed with no animation underneath) would apply that pose twice.
 	const FFrameTime SavedTime = Sequencer.IsValid() ? Sequencer->GetLocalTime().Time : FFrameTime(0);
-	const TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
+	const FGuid Binding = RoleBinding();
+	const bool bCanUse = Animation && Sequence->CanUseAsBaseAnimation(FAssetData(Animation), ActiveRole) && Binding.IsValid()
+		&& Sequence->GetMovieScene()->FindBinding(Binding);
+	if (!bCanUse)
+	{
+		Sequence->SetBaseAnimation(Animation, OutError, ActiveRole); // says why
+		return false;
+	}
 
 	const FScopedTransaction Transaction(LOCTEXT("SetBaseAnimation", "Set Base Animation"));
-	UMovieSceneSection* Clip = Sequence->SetBaseAnimation(Animation, OutError);
+
+	// A placed character (the second of a pair) does this in its own space: its placement leaves its keys (or its clips' offset) first
+	// and comes back as the new clip's offset, so it is not applied twice (see ApplyRolePlacement).
+	const bool bPlaced = IsRolePlaced();
+	if (bPlaced)
+	{
+		ApplyRolePlacement(Sequence->GetRolePlacement(ActiveRole), /*bPlaced*/ false);
+	}
+
+	// Keys the rig already has keep the pose they show: without this they would add onto the new animation, so a key holding a whole
+	// pose (from Key Pose and Remove Clips, or posed with no animation underneath) would apply that pose twice.
+	const TArray<FKeyedPose> KeyedPoses = CaptureKeyedPoses();
+	UMovieSceneSection* Clip = Sequence->SetBaseAnimation(Animation, OutError, ActiveRole);
 	if (!Clip)
 	{
 		if (Sequencer.IsValid())
@@ -4082,12 +5034,21 @@ bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& Ou
 		}
 		return false;
 	}
+	if (bPlaced)
+	{
+		Sequence->ApplyClipPlacement(ActiveRole, /*bPlaced*/ false);
+	}
 
 	if (Sequencer.IsValid())
 	{
 		Sequencer->RestorePreAnimatedState();
 		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
 		KeepKeyedPoses(KeyedPoses);
+		if (bPlaced)
+		{
+			Sequence->ApplyClipPlacement(ActiveRole, /*bPlaced*/ true);
+			Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+		}
 
 		const UMovieScene* MovieScene = Sequence->GetMovieScene();
 		Sequencer->SetViewRange(TRange<double>(MovieScene->GetEditorData().ViewStart, MovieScene->GetEditorData().ViewEnd), EViewRangeInterpolation::Immediate);
@@ -4106,6 +5067,7 @@ bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& Ou
 	}
 	return true;
 }
+
 
 //------------------------------------------------------------------------------------------------
 // Tabs
@@ -4272,16 +5234,19 @@ void FAnimBenchToolkit::OnClose()
 
 	GetEditorModeManager().DeactivateAllModes();
 
-	if (Sequence)
+	StopListeningToRigSelection();
+	for (int32 Role = 0; Role < PreviewCharacters.Num(); ++Role)
 	{
-		Sequence->SetPreviewCharacter(nullptr);
+		if (Sequence)
+		{
+			Sequence->SetPreviewCharacter(Role, nullptr);
+		}
+		if (AActor* Character = PreviewCharacters[Role].Get())
+		{
+			Character->Destroy();
+		}
 	}
-
-	if (AActor* Character = PreviewCharacter.Get())
-	{
-		Character->Destroy();
-	}
-	PreviewCharacter.Reset();
+	PreviewCharacters.Reset();
 }
 
 #undef LOCTEXT_NAMESPACE

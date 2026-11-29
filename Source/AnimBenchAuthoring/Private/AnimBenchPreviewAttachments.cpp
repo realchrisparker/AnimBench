@@ -56,7 +56,7 @@ TArray<FAnimBenchPreviewAttachments::FWanted> FAnimBenchPreviewAttachments::Gath
 {
 	TArray<FWanted> Wanted;
 	const UAnimBenchSequence* Sequence = Toolkit.Sequence;
-	const USkeletalMeshComponent* MeshComponent = Toolkit.GetPreviewMeshComponent();
+	const USkeletalMeshComponent* MeshComponent = Toolkit.GetRoleMeshComponent(0);
 	USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
 	if (!Sequence || !Mesh)
 	{
@@ -99,7 +99,7 @@ void FAnimBenchPreviewAttachments::Tick(float DeltaTime)
 	const TArray<FWanted> Wanted = GatherWanted();
 
 	// The mesh component is part of the signature: a new character (another mesh) needs the attachments again.
-	FString NewSignature = FString::Printf(TEXT("%p;"), Toolkit.GetPreviewMeshComponent());
+	FString NewSignature = FString::Printf(TEXT("%p;"), Toolkit.GetRoleMeshComponent(0));
 	for (const FWanted& Entry : Wanted)
 	{
 		NewSignature += FString::Printf(TEXT("%s@%s:%s;"), *Entry.Asset->GetPathName(), *Entry.AttachTo.ToString(), *Entry.Offset.ToString());
@@ -117,7 +117,7 @@ void FAnimBenchPreviewAttachments::Rebuild(const TArray<FWanted>& Wanted)
 {
 	Clear();
 
-	USkeletalMeshComponent* MeshComponent = Toolkit.GetPreviewMeshComponent();
+	USkeletalMeshComponent* MeshComponent = Toolkit.GetRoleMeshComponent(0);
 	if (!MeshComponent || !Toolkit.PreviewScene.IsValid())
 	{
 		return;

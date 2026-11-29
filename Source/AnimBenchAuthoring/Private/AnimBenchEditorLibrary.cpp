@@ -41,9 +41,177 @@ namespace AnimBenchLibraryPrivate
 		}
 		return static_cast<FAnimBenchToolkit*>(Editor);
 	}
+
+	/** The role called Role (None: the first character), or INDEX_NONE with a warning naming the function. */
+	int32 FindRole(const UAnimBenchSequence* Sequence, FName Role, const TCHAR* Function)
+	{
+		const int32 Index = Sequence ? Sequence->FindRoleByName(Role) : INDEX_NONE;
+		if (Index == INDEX_NONE && Sequence)
+		{
+			TArray<FString> Names;
+			for (int32 Each = 0; Each < Sequence->GetNumRoles(); ++Each)
+			{
+				Names.Add(Sequence->GetRoleName(Each).ToString());
+			}
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: %s has no character called %s (it has %s)."), Function, *Sequence->GetName(), *Role.ToString(), *FString::Join(Names, TEXT(", ")));
+		}
+		return Index;
+	}
 }
 
-bool UAnimBenchEditorLibrary::ExportToAnimSequence(UAnimBenchSequence* Sequence, UAnimSequence* Target)
+bool UAnimBenchEditorLibrary::AddSecondCharacter(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh, FName RoleName)
+{
+	if (!Sequence || Sequence->IsPaired())
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("AddSecondCharacter: %s already has a second character (or is not an AnimBench Sequence)."), *GetNameSafe(Sequence));
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		return Toolkit->AddSecondRole(Mesh, RoleName) != INDEX_NONE;
+	}
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "AddSecond", "Add Second Character"));
+	Sequence->Modify();
+	FAnimBenchRole& Role = Sequence->OtherRoles.AddDefaulted_GetRef();
+	Role.PreviewMesh = Mesh ? TSoftObjectPtr<USkeletalMesh>(Mesh) : Sequence->PreviewMesh;
+	if (!RoleName.IsNone())
+	{
+		Role.RoleName = RoleName;
+	}
+	Sequence->ApplyClipPlacement(0);
+	return true;
+}
+
+bool UAnimBenchEditorLibrary::RemoveSecondCharacter(UAnimBenchSequence* Sequence)
+{
+	if (!Sequence || !Sequence->IsPaired())
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("RemoveSecondCharacter: %s has no second character."), *GetNameSafe(Sequence));
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		return Toolkit->RemoveSecondRole();
+	}
+	UE_LOG(LogAnimBench, Warning, TEXT("RemoveSecondCharacter: open %s in its AnimBench tab first (its tracks are removed there)."), *Sequence->GetName());
+	return false;
+}
+
+bool UAnimBenchEditorLibrary::SetRolePlacement(UAnimBenchSequence* Sequence, FName Role, FVector Location, float Yaw)
+{
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetRolePlacement"));
+	if (RoleIndex <= 0)
+	{
+		if (RoleIndex == 0)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("SetRolePlacement: the first character stands at the origin of the shared space; place the other character instead."));
+		}
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		return Toolkit->SetRolePlacement(RoleIndex, Location, Yaw);
+	}
+	UE_LOG(LogAnimBench, Warning, TEXT("SetRolePlacement: open %s in its AnimBench tab first (the keys are moved there)."), *Sequence->GetName());
+	return false;
+}
+
+bool UAnimBenchEditorLibrary::SetRoleRootMotion(UAnimBenchSequence* Sequence, FName Role, bool bEnable)
+{
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetRoleRootMotion"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		Toolkit->SetRoleEnableRootMotion(RoleIndex, bEnable);
+		return true;
+	}
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetRoleRootMotion", "Set Enable Root Motion"));
+	Sequence->Modify();
+	(RoleIndex == 0 ? Sequence->ExportSettings.bEnableRootMotion : Sequence->OtherRoles[RoleIndex - 1].bEnableRootMotion) = bEnable;
+	return true;
+}
+
+bool UAnimBenchEditorLibrary::SetRoleName(UAnimBenchSequence* Sequence, FName Role, FName NewName)
+{
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetRoleName"));
+	if (RoleIndex == INDEX_NONE || NewName.IsNone())
+	{
+		return false;
+	}
+	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+	{
+		return Toolkit->SetRoleName(RoleIndex, NewName);
+	}
+	const int32 Existing = Sequence->FindRoleByName(NewName);
+	if (Existing != INDEX_NONE && Existing != RoleIndex)
+	{
+		return false;
+	}
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetRoleName", "Rename Character"));
+	Sequence->Modify();
+	(RoleIndex == 0 ? Sequence->FirstRoleName : Sequence->OtherRoles[RoleIndex - 1].RoleName) = NewName;
+	return true;
+}
+
+TArray<FName> UAnimBenchEditorLibrary::GetRoleNames(UAnimBenchSequence* Sequence)
+{
+	TArray<FName> Names;
+	for (int32 Role = 0; Sequence && Role < Sequence->GetNumRoles(); ++Role)
+	{
+		Names.Add(Sequence->GetRoleName(Role));
+	}
+	return Names;
+}
+
+bool UAnimBenchEditorLibrary::MatchToOtherCharacter(UAnimBenchSequence* Sequence, FName Control, FName Target, bool bMatchRotation, int32 StartFrame, int32 EndFrame, FName Role)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("MatchToOtherCharacter: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("MatchToOtherCharacter"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
+	FText Message;
+	const bool bDone = Toolkit->MatchToOtherCharacter(Control, Target, bMatchRotation, StartFrame, EndFrame, Message);
+	if (bDone)
+	{
+		UE_LOG(LogAnimBench, Display, TEXT("MatchToOtherCharacter: %s"), *Message.ToString());
+	}
+	else
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("MatchToOtherCharacter: %s"), *Message.ToString());
+	}
+	return bDone;
+}
+
+bool UAnimBenchEditorLibrary::SetActiveRole(UAnimBenchSequence* Sequence, FName Role)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetActiveRole"));
+	if (!Toolkit || RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	Toolkit->SetActiveRole(RoleIndex);
+	return true;
+}
+
+FName UAnimBenchEditorLibrary::GetActiveRole(UAnimBenchSequence* Sequence)
+{
+	const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	return Toolkit ? Sequence->GetRoleName(Toolkit->GetActiveRole()) : NAME_None;
+}
+
+bool UAnimBenchEditorLibrary::ExportToAnimSequence(UAnimBenchSequence* Sequence, UAnimSequence* Target, FName Role)
 {
 	if (!Sequence || !Target || !GEditor)
 	{
@@ -57,6 +225,12 @@ bool UAnimBenchEditorLibrary::ExportToAnimSequence(UAnimBenchSequence* Sequence,
 		UE_LOG(LogAnimBench, Warning, TEXT("Open %s in its AnimBench tab first: the character lives in that tab."), *Sequence->GetName());
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("ExportToAnimSequence"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 
 	if (GetDefault<UAnimBenchSettings>()->bCheckBeforeExport)
 	{
@@ -82,6 +256,44 @@ bool UAnimBenchEditorLibrary::ExportToAnimSequence(UAnimBenchSequence* Sequence,
 	return true;
 }
 
+TArray<UAnimSequence*> UAnimBenchEditorLibrary::ExportAnimations(UAnimBenchSequence* Sequence, const FString& PackageName)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	FText Reason;
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("ExportAnimations: open %s in its AnimBench tab first: the characters live in that tab."), *GetNameSafe(Sequence));
+		return {};
+	}
+	const FString Package = PackageName.Contains(TEXT(".")) ? FPackageName::ObjectPathToPackageName(PackageName) : PackageName;
+	if (!FPackageName::IsValidLongPackageName(Package, /*bIncludeReadOnlyRoots*/ false, &Reason))
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("ExportAnimations: %s is not a package path (%s). Use one such as /Game/Anims/AS_Takedown."), *PackageName, *Reason.ToString());
+		return {};
+	}
+	if (GetDefault<UAnimBenchSettings>()->bCheckBeforeExport)
+	{
+		const TArray<FAnimBenchCheckResult> Results = Toolkit->CheckExport();
+		for (const FAnimBenchCheckResult& Result : Results)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("Export check: %s"), *AnimBenchChecks::ToLine(Result));
+		}
+		if (AnimBenchChecks::HasErrors(Results))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("Export of %s stopped by the export checks (errors above)."), *Sequence->GetName());
+			return {};
+		}
+	}
+	FText Error;
+	const TArray<UAnimSequence*> Exported = Toolkit->ExportAll(Package, /*bReport*/ false, &Error);
+	if (!Error.IsEmpty())
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("ExportAnimations: %s"), *Error.ToString());
+		return {};
+	}
+	return Exported;
+}
+
 TArray<FAnimBenchCheckResult> UAnimBenchEditorLibrary::CheckExport(UAnimBenchSequence* Sequence)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
@@ -93,26 +305,32 @@ TArray<FAnimBenchCheckResult> UAnimBenchEditorLibrary::CheckExport(UAnimBenchSeq
 	return Toolkit->CheckExport();
 }
 
-bool UAnimBenchEditorLibrary::SetPreviewMesh(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh)
+bool UAnimBenchEditorLibrary::SetPreviewMesh(UAnimBenchSequence* Sequence, USkeletalMesh* Mesh, FName Role)
 {
 	if (!Sequence || !Mesh)
 	{
 		UE_LOG(LogAnimBench, Warning, TEXT("SetPreviewMesh needs a valid AnimBench Sequence and Skeletal Mesh."));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetPreviewMesh"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
 
 	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
 	{
+		const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 		return Toolkit->ChangePreviewMesh(Mesh, /*bInteractive*/ false);
 	}
 
 	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetMesh", "Set Preview Mesh"));
 	Sequence->Modify();
-	Sequence->PreviewMesh = Mesh;
+	Sequence->RoleMesh(RoleIndex) = Mesh;
 	return true;
 }
 
-bool UAnimBenchEditorLibrary::SetControlRig(UAnimBenchSequence* Sequence, UObject* Rig, bool bUseEvenIfItDoesNotFit)
+bool UAnimBenchEditorLibrary::SetControlRig(UAnimBenchSequence* Sequence, UObject* Rig, bool bUseEvenIfItDoesNotFit, FName Role)
 {
 	const FControlRigAssetSoftReference Reference(Rig);
 	if (!Sequence || (Rig && !Reference.IsValid()))
@@ -120,43 +338,60 @@ bool UAnimBenchEditorLibrary::SetControlRig(UAnimBenchSequence* Sequence, UObjec
 		UE_LOG(LogAnimBench, Warning, TEXT("SetControlRig needs a valid AnimBench Sequence and a Control Rig Blueprint, class or asset (or None for the FK rig); got %s."), *GetPathNameSafe(Rig));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetControlRig"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
 
 	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
 	{
+		const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 		return Toolkit->ChangeControlRig(Reference, /*bInteractive*/ false, bUseEvenIfItDoesNotFit);
 	}
 
 	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetRig", "Set Control Rig"));
 	Sequence->Modify();
-	Sequence->ControlRig = Reference;
+	Sequence->RoleControlRig(RoleIndex) = Reference;
 	return true;
 }
 
-bool UAnimBenchEditorLibrary::SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow)
+bool UAnimBenchEditorLibrary::SetShowHelperControls(UAnimBenchSequence* Sequence, bool bShow, FName Role)
 {
 	if (!Sequence)
 	{
 		UE_LOG(LogAnimBench, Warning, TEXT("SetShowHelperControls needs a valid AnimBench Sequence."));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetShowHelperControls"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
 
 	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
 	{
+		const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 		Toolkit->SetShowHelperControls(bShow);
 		return true;
 	}
 
 	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetShowHelpers", "Show Helper Controls"));
 	Sequence->Modify();
-	Sequence->bShowHelperControls = bShow;
+	Sequence->RoleShowHelperControls(RoleIndex) = bShow;
 	return true;
 }
 
-bool UAnimBenchEditorLibrary::SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation)
+bool UAnimBenchEditorLibrary::SetBaseAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation, FName Role)
 {
 	if (!Sequence || !Animation)
 	{
 		UE_LOG(LogAnimBench, Warning, TEXT("SetBaseAnimation needs a valid AnimBench Sequence and animation."));
+		return false;
+	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SetBaseAnimation"));
+	if (RoleIndex == INDEX_NONE)
+	{
 		return false;
 	}
 
@@ -164,12 +399,12 @@ bool UAnimBenchEditorLibrary::SetBaseAnimation(UAnimBenchSequence* Sequence, UAn
 	bool bDone = false;
 	if (FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
 	{
-		bDone = Toolkit->SetBaseAnimation(Animation, Error);
+		bDone = Toolkit->WithRole(RoleIndex, [&]() { return Toolkit->SetBaseAnimation(Animation, Error); });
 	}
 	else
 	{
 		const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetBaseAnimation", "Set Base Animation"));
-		bDone = Sequence->SetBaseAnimation(Animation, Error) != nullptr;
+		bDone = Sequence->SetBaseAnimation(Animation, Error, RoleIndex) != nullptr;
 	}
 	if (!bDone)
 	{
@@ -178,7 +413,7 @@ bool UAnimBenchEditorLibrary::SetBaseAnimation(UAnimBenchSequence* Sequence, UAn
 	return bDone;
 }
 
-int32 UAnimBenchEditorLibrary::KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected)
+int32 UAnimBenchEditorLibrary::KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -186,10 +421,16 @@ int32 UAnimBenchEditorLibrary::KeyPose(UAnimBenchSequence* Sequence, bool bOnlyS
 		UE_LOG(LogAnimBench, Warning, TEXT("KeyPose: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
 		return 0;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("KeyPose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return 0;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	return Toolkit->KeyPose(bOnlySelected);
 }
 
-bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence)
+bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -197,6 +438,12 @@ bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence
 		UE_LOG(LogAnimBench, Warning, TEXT("KeyPoseAndRemoveClips: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("KeyPoseAndRemoveClips"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	FText Error;
 	if (!Toolkit->KeyPoseAndRemoveClips(Error))
 	{
@@ -206,7 +453,7 @@ bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence
 	return true;
 }
 
-bool UAnimBenchEditorLibrary::BakeClipsToRigKeys(UAnimBenchSequence* Sequence)
+bool UAnimBenchEditorLibrary::BakeClipsToRigKeys(UAnimBenchSequence* Sequence, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -214,6 +461,12 @@ bool UAnimBenchEditorLibrary::BakeClipsToRigKeys(UAnimBenchSequence* Sequence)
 		UE_LOG(LogAnimBench, Warning, TEXT("BakeClipsToRigKeys: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("BakeClipsToRigKeys"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	FText Error;
 	if (!Toolkit->BakeClipsToRigKeys(Error))
 	{
@@ -234,7 +487,7 @@ UAnimBenchSequence* UAnimBenchEditorLibrary::EditInAnimBench(UAnimSequenceBase* 
 	return NewSequence;
 }
 
-int32 UAnimBenchEditorLibrary::CopyPose(UAnimBenchSequence* Sequence, bool bOnlySelected)
+int32 UAnimBenchEditorLibrary::CopyPose(UAnimBenchSequence* Sequence, bool bOnlySelected, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -242,10 +495,16 @@ int32 UAnimBenchEditorLibrary::CopyPose(UAnimBenchSequence* Sequence, bool bOnly
 		UE_LOG(LogAnimBench, Warning, TEXT("CopyPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return 0;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("CopyPose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return 0;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	return Toolkit->CopyPose(bOnlySelected);
 }
 
-bool UAnimBenchEditorLibrary::PastePose(UAnimBenchSequence* Sequence, bool bMirrored)
+bool UAnimBenchEditorLibrary::PastePose(UAnimBenchSequence* Sequence, bool bMirrored, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -253,10 +512,16 @@ bool UAnimBenchEditorLibrary::PastePose(UAnimBenchSequence* Sequence, bool bMirr
 		UE_LOG(LogAnimBench, Warning, TEXT("PastePose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("PastePose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	return Toolkit->PastePose(bMirrored);
 }
 
-bool UAnimBenchEditorLibrary::MirrorPose(UAnimBenchSequence* Sequence)
+bool UAnimBenchEditorLibrary::MirrorPose(UAnimBenchSequence* Sequence, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -264,10 +529,16 @@ bool UAnimBenchEditorLibrary::MirrorPose(UAnimBenchSequence* Sequence)
 		UE_LOG(LogAnimBench, Warning, TEXT("MirrorPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("MirrorPose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	return Toolkit->MirrorPose();
 }
 
-UObject* UAnimBenchEditorLibrary::SavePoseToLibrary(UAnimBenchSequence* Sequence, const FString& Name, const FString& Category, bool bOnlySelected, bool bReplace)
+UObject* UAnimBenchEditorLibrary::SavePoseToLibrary(UAnimBenchSequence* Sequence, const FString& Name, const FString& Category, bool bOnlySelected, bool bReplace, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -275,6 +546,12 @@ UObject* UAnimBenchEditorLibrary::SavePoseToLibrary(UAnimBenchSequence* Sequence
 		UE_LOG(LogAnimBench, Warning, TEXT("SavePoseToLibrary: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return nullptr;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SavePoseToLibrary"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return nullptr;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	FText Error;
 	UObject* Pose = Toolkit->SavePoseToLibrary(Name, Category, bOnlySelected, bReplace, Error);
 	if (!Pose)
@@ -284,7 +561,7 @@ UObject* UAnimBenchEditorLibrary::SavePoseToLibrary(UAnimBenchSequence* Sequence
 	return Pose;
 }
 
-bool UAnimBenchEditorLibrary::ApplyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, bool bMirrored)
+bool UAnimBenchEditorLibrary::ApplyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, bool bMirrored, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -292,6 +569,12 @@ bool UAnimBenchEditorLibrary::ApplyLibraryPose(UAnimBenchSequence* Sequence, UOb
 		UE_LOG(LogAnimBench, Warning, TEXT("ApplyLibraryPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("ApplyLibraryPose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	FText Message;
 	const bool bPasted = Toolkit->ApplyLibraryPose(Pose, bMirrored, Message);
 	if (!Message.IsEmpty())
@@ -301,7 +584,7 @@ bool UAnimBenchEditorLibrary::ApplyLibraryPose(UAnimBenchSequence* Sequence, UOb
 	return bPasted;
 }
 
-bool UAnimBenchEditorLibrary::CopyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose)
+bool UAnimBenchEditorLibrary::CopyLibraryPose(UAnimBenchSequence* Sequence, UObject* Pose, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -309,6 +592,12 @@ bool UAnimBenchEditorLibrary::CopyLibraryPose(UAnimBenchSequence* Sequence, UObj
 		UE_LOG(LogAnimBench, Warning, TEXT("CopyLibraryPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("CopyLibraryPose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	FText Error;
 	if (!Toolkit->CopyLibraryPose(Pose, Error))
 	{
@@ -318,7 +607,7 @@ bool UAnimBenchEditorLibrary::CopyLibraryPose(UAnimBenchSequence* Sequence, UObj
 	return true;
 }
 
-bool UAnimBenchEditorLibrary::SelectLibraryPoseControls(UAnimBenchSequence* Sequence, UObject* Pose)
+bool UAnimBenchEditorLibrary::SelectLibraryPoseControls(UAnimBenchSequence* Sequence, UObject* Pose, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -326,6 +615,12 @@ bool UAnimBenchEditorLibrary::SelectLibraryPoseControls(UAnimBenchSequence* Sequ
 		UE_LOG(LogAnimBench, Warning, TEXT("SelectLibraryPoseControls: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("SelectLibraryPoseControls"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	return Toolkit->SelectLibraryPoseControls(Pose);
 }
 
@@ -357,7 +652,7 @@ FString UAnimBenchEditorLibrary::GetPoseLibraryFolder()
 	return GetDefault<UAnimBenchSettings>()->GetPoseLibraryFolder();
 }
 
-bool UAnimBenchEditorLibrary::BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount)
+bool UAnimBenchEditorLibrary::BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -365,6 +660,12 @@ bool UAnimBenchEditorLibrary::BlendPose(UAnimBenchSequence* Sequence, EAnimBench
 		UE_LOG(LogAnimBench, Warning, TEXT("BlendPose: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("BlendPose"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 	return Toolkit->BlendPose(Tool, Amount);
 }
 
@@ -543,9 +844,27 @@ bool UAnimBenchEditorLibrary::SetViewportCamera(UAnimBenchSequence* Sequence, FV
 	return true;
 }
 
-UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence)
+UObject* UAnimBenchEditorLibrary::GetControlRig(UAnimBenchSequence* Sequence, FName Role)
 {
-	return Sequence ? Sequence->ControlRig.LoadSynchronous(/*bForceLoad*/ true) : nullptr;
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("GetControlRig"));
+	return RoleIndex != INDEX_NONE ? Sequence->RoleControlRig(RoleIndex).LoadSynchronous(/*bForceLoad*/ true) : nullptr;
+}
+
+bool UAnimBenchEditorLibrary::RemoveAnimationClips(UAnimBenchSequence* Sequence, FName Role)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("RemoveAnimationClips: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
+		return false;
+	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("RemoveAnimationClips"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
+	return Toolkit->RemoveAllAnimationClipsOfRole();
 }
 
 TArray<FString> UAnimBenchEditorLibrary::FindControlRigs(USkeletalMesh* Mesh, bool bOnlyMadeForMesh)
@@ -590,7 +909,7 @@ UObject* UAnimBenchEditorLibrary::CreateControlRig(UObject* MeshOrSkeleton, cons
 	return Rig;
 }
 
-int32 UAnimBenchEditorLibrary::AddFootSyncMarkers(UAnimBenchSequence* Sequence, const FName LeftFoot, const FName RightFoot)
+int32 UAnimBenchEditorLibrary::AddFootSyncMarkers(UAnimBenchSequence* Sequence, const FName LeftFoot, const FName RightFoot, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -598,6 +917,12 @@ int32 UAnimBenchEditorLibrary::AddFootSyncMarkers(UAnimBenchSequence* Sequence, 
 		UE_LOG(LogAnimBench, Warning, TEXT("AddFootSyncMarkers: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return -1;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("AddFootSyncMarkers"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return -1;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 
 	FText Message;
 	const int32 Count = Toolkit->AddFootSyncMarkers(Message, /*bAsk*/ false, LeftFoot, RightFoot);
@@ -605,7 +930,7 @@ int32 UAnimBenchEditorLibrary::AddFootSyncMarkers(UAnimBenchSequence* Sequence, 
 	return Count;
 }
 
-int32 UAnimBenchEditorLibrary::AddFootstepNotifies(UAnimBenchSequence* Sequence, const TSubclassOf<UAnimNotify> NotifyClass)
+int32 UAnimBenchEditorLibrary::AddFootstepNotifies(UAnimBenchSequence* Sequence, const TSubclassOf<UAnimNotify> NotifyClass, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	if (!Toolkit)
@@ -613,6 +938,12 @@ int32 UAnimBenchEditorLibrary::AddFootstepNotifies(UAnimBenchSequence* Sequence,
 		UE_LOG(LogAnimBench, Warning, TEXT("AddFootstepNotifies: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return -1;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("AddFootstepNotifies"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return -1;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 
 	FText Message;
 	const int32 Count = Toolkit->AddFootstepNotifies(NotifyClass, Message, /*bAsk*/ false);
@@ -620,7 +951,7 @@ int32 UAnimBenchEditorLibrary::AddFootstepNotifies(UAnimBenchSequence* Sequence,
 	return Count;
 }
 
-bool UAnimBenchEditorLibrary::MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVector& OutVelocity, float& OutSpeed, float& OutDirection)
+bool UAnimBenchEditorLibrary::MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVector& OutVelocity, float& OutSpeed, float& OutDirection, FName Role)
 {
 	OutVelocity = FVector::ZeroVector;
 	OutSpeed = 0.f;
@@ -631,6 +962,12 @@ bool UAnimBenchEditorLibrary::MeasureMoveSpeed(UAnimBenchSequence* Sequence, FVe
 		UE_LOG(LogAnimBench, Warning, TEXT("MeasureMoveSpeed: open %s in its AnimBench tab first."), *GetNameSafe(Sequence));
 		return false;
 	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("MeasureMoveSpeed"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return false;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
 
 	FVector2D Velocity;
 	FText Message;

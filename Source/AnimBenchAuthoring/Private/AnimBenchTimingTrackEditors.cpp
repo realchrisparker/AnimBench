@@ -292,7 +292,9 @@ TSharedRef<SWidget> FAnimBenchNotifyTrackEditor::MakeAddNotifyMenu(TWeakObjectPt
 
 	// Named notifies the skeleton already knows (Footstep and the like), and a box for a new one.
 	const UAnimBenchSequence* Sequence = GetFocusedMovieScene() ? GetFocusedMovieScene()->GetTypedOuter<UAnimBenchSequence>() : nullptr;
-	const USkeletalMesh* Mesh = Sequence ? Sequence->PreviewMesh.LoadSynchronous() : nullptr;
+	// The track's own character (in a pair, the Notifies track of the Victim lists the Victim's skeleton).
+	const int32 Role = Sequence ? FMath::Max(Sequence->FindRoleByBinding(ObjectBinding), 0) : 0;
+	const USkeletalMesh* Mesh = Sequence ? Sequence->RoleMesh(Role).LoadSynchronous() : nullptr;
 	const USkeleton* Skeleton = Mesh ? Mesh->GetSkeleton() : nullptr;
 
 	Menu.BeginSection("Named", LOCTEXT("NamedSection", "Named notify (at the playhead)"));

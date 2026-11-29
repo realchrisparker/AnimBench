@@ -93,12 +93,16 @@ void FAnimBenchViewAids::OnMovieSceneDataChanged(EMovieSceneDataChangeType Chang
 
 FString FAnimBenchViewAids::GetSelectionSignature() const
 {
-	UMovieSceneControlRigParameterSection* Section = nullptr;
-	const UControlRig* ControlRig = Toolkit.GetRigAndSection(Section);
 	FString Signature;
-	if (ControlRig)
+	for (int32 Role = 0; Toolkit.Sequence && Role < Toolkit.Sequence->GetNumRoles(); ++Role)
 	{
-		for (const FRigElementKey& Key : ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control))
+		const UControlRig* ControlRig = Toolkit.WithRole(Role, [this]()
+		{
+			UMovieSceneControlRigParameterSection* Section = nullptr;
+			return Toolkit.GetRigAndSection(Section);
+		});
+		Signature += FString::Printf(TEXT("%d:"), Role);
+		for (const FRigElementKey& Key : ControlRig ? ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control) : TArray<FRigElementKey>())
 		{
 			Signature += Key.Name.ToString() + TEXT(";");
 		}
@@ -276,9 +280,11 @@ void FAnimBenchViewAids::UpdateReferencePoseGhost()
 		Ghost->MarkRefreshTransformDirty();
 		Ghost->RefreshBoneTransforms();
 	}
-	if (!Ghost->GetComponentTransform().Equals(Mesh->GetComponentTransform()))
+	// A placed character (the second of a pair) stands somewhere else through its root bone, so its copy is put there.
+	const FTransform Where = Toolkit.Sequence->GetRolePlacement(Toolkit.GetActiveRole()) * Mesh->GetComponentTransform();
+	if (!Ghost->GetComponentTransform().Equals(Where))
 	{
-		Ghost->SetWorldTransform(Mesh->GetComponentTransform());
+		Ghost->SetWorldTransform(Where);
 	}
 	if (!Ghost->GetVisibleFlag())
 	{
@@ -298,11 +304,29 @@ void FAnimBenchViewAids::Rebuild()
 	bDirty = false;
 	const UAnimBenchViewSettings* Settings = GetDefault<UAnimBenchViewSettings>();
 	const TSharedPtr<ISequencer>& Sequencer = Toolkit.Sequencer;
-	USkeletalMeshComponent* Mesh = Toolkit.GetPreviewMeshComponent();
-	UMovieSceneControlRigParameterSection* Section = nullptr;
-	UControlRig* ControlRig = Toolkit.GetRigAndSection(Section);
 	const UMovieScene* MovieScene = Toolkit.Sequence ? Toolkit.Sequence->GetMovieScene() : nullptr;
-	if (!Sequencer.IsValid() || !Mesh || !Mesh->GetSkeletalMeshAsset() || !MovieScene)
+
+	// Every character of a pair has its ghosts, and its selected controls their trajectories.
+	struct FRoleView
+	{
+		USkeletalMeshComponent* Mesh = nullptr;
+		URigHierarchy* Hierarchy = nullptr;
+	};
+	TArray<FRoleView> Roles;
+	for (int32 Role = 0; MovieScene && Role < Toolkit.Sequence->GetNumRoles(); ++Role)
+	{
+		USkeletalMeshComponent* Mesh = Toolkit.GetRoleMeshComponent(Role);
+		if (Mesh && Mesh->GetSkeletalMeshAsset())
+		{
+			UControlRig* ControlRig = Toolkit.WithRole(Role, [this]()
+			{
+				UMovieSceneControlRigParameterSection* Section = nullptr;
+				return Toolkit.GetRigAndSection(Section);
+			});
+			Roles.Add({ Mesh, ControlRig ? ControlRig->GetHierarchy() : nullptr });
+		}
+	}
+	if (!Sequencer.IsValid() || Roles.IsEmpty() || !MovieScene)
 	{
 		HideGhosts();
 		Trails.Reset();
@@ -341,15 +365,20 @@ void FAnimBenchViewAids::Rebuild()
 		}
 	}
 
-	// The trajectories: every frame of the playback range, for each selected control.
-	TArray<FName> TrailControls;
-	if (Settings->bShowTrajectories && ControlRig)
+	// The trajectories: every frame of the playback range, for each selected control (of either character).
+	struct FTrailControl
 	{
-		for (const FRigElementKey& Key : ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control))
+		int32 Role;
+		FName Control;
+	};
+	TArray<FTrailControl> TrailControls;
+	for (int32 Role = 0; Settings->bShowTrajectories && Role < Roles.Num(); ++Role)
+	{
+		for (const FRigElementKey& Key : Roles[Role].Hierarchy ? Roles[Role].Hierarchy->GetSelectedKeys(ERigElementType::Control) : TArray<FRigElementKey>())
 		{
 			if (TrailControls.Num() < MaxTrails)
 			{
-				TrailControls.Add(Key.Name);
+				TrailControls.Add({ Role, Key.Name });
 			}
 		}
 	}
@@ -367,10 +396,11 @@ void FAnimBenchViewAids::Rebuild()
 
 	struct FGhostPose
 	{
+		USkeletalMesh* Asset = nullptr;
 		TArray<FTransform> BoneSpaceTransforms;
 		FTransform ComponentTransform;
 	};
-	TMap<int32, FGhostPose> GhostPoses;
+	TMap<int32, TArray<FGhostPose>> GhostPoses;
 	TArray<FTrail> NewTrails;
 	NewTrails.SetNum(TrailControls.Num());
 	for (int32 TrailIndex = 0; TrailIndex < NewTrails.Num(); ++TrailIndex)
@@ -378,75 +408,92 @@ void FAnimBenchViewAids::Rebuild()
 		NewTrails[TrailIndex].Color = TrailColors[TrailIndex % UE_ARRAY_COUNT(TrailColors)];
 	}
 
-	// Play the timeline at each frame for a moment, without anything keyed, then put the character back.
+	// Play the timeline at each frame for a moment, without anything keyed, then put the characters back.
+	const auto EvaluateAll = [&Sequencer, &Roles]()
+	{
+		Sequencer->ForceEvaluate();
+		for (const FRoleView& Role : Roles)
+		{
+			// Without a tick function the animation (and the Control Rig in it) is evaluated right here, on this thread.
+			Role.Mesh->TickAnimation(0.f, false);
+			Role.Mesh->RefreshBoneTransforms();
+		}
+	};
 	bSampling = true;
-	URigHierarchy* Hierarchy = ControlRig ? ControlRig->GetHierarchy() : nullptr;
 	for (const int32 Frame : SortedFrames)
 	{
 		Sequencer->SetLocalTimeDirectly(FFrameRate::TransformTime(FFrameTime(Frame), DisplayRate, TickResolution), /*bEvaluate*/ false);
-		Toolkit.EvaluateCharacterNow();
+		EvaluateAll();
 		if (GhostFrames.Contains(Frame))
 		{
-			GhostPoses.Add(Frame, { Mesh->GetBoneSpaceTransforms(), Mesh->GetComponentTransform() });
+			TArray<FGhostPose>& Poses = GhostPoses.Add(Frame);
+			for (const FRoleView& Role : Roles)
+			{
+				Poses.Add({ Role.Mesh->GetSkeletalMeshAsset(), Role.Mesh->GetBoneSpaceTransforms(), Role.Mesh->GetComponentTransform() });
+			}
 		}
-		for (int32 TrailIndex = 0; TrailIndex < TrailControls.Num() && Hierarchy; ++TrailIndex)
+		for (int32 TrailIndex = 0; TrailIndex < TrailControls.Num(); ++TrailIndex)
 		{
-			const int32 ControlIndex = Hierarchy->GetIndex(FRigElementKey(TrailControls[TrailIndex], ERigElementType::Control));
+			const FRoleView& Role = Roles[TrailControls[TrailIndex].Role];
+			const int32 ControlIndex = Role.Hierarchy ? Role.Hierarchy->GetIndex(FRigElementKey(TrailControls[TrailIndex].Control, ERigElementType::Control)) : INDEX_NONE;
 			if (ControlIndex != INDEX_NONE)
 			{
-				const FVector RigLocation = Hierarchy->GetGlobalTransform(ControlIndex).GetLocation();
+				const FVector RigLocation = Role.Hierarchy->GetGlobalTransform(ControlIndex).GetLocation();
 				if (Frame == CurrentFrame)
 				{
 					NewTrails[TrailIndex].CurrentIndex = NewTrails[TrailIndex].Points.Num();
 				}
-				NewTrails[TrailIndex].Points.Add(Mesh->GetComponentTransform().TransformPosition(RigLocation));
+				NewTrails[TrailIndex].Points.Add(Role.Mesh->GetComponentTransform().TransformPosition(RigLocation));
 			}
 		}
 	}
 	Sequencer->SetLocalTimeDirectly(SavedTime, /*bEvaluate*/ false);
-	Toolkit.EvaluateCharacterNow();
+	EvaluateAll();
 	LastTime = SavedTime;
 	bSampling = false;
 
 	Trails = MoveTemp(NewTrails);
 
-	// The ghosts: one see-through copy of the mesh per frame, fainter further from the playhead.
+	// The ghosts: one see-through copy of each character per frame, fainter further from the playhead.
 	UMaterialInterface* GhostMaterial = GetGhostMaterial();
 	int32 GhostIndex = 0;
 	for (int32 Index = 0; Index < GhostFrames.Num(); ++Index)
 	{
-		const FGhostPose* Pose = GhostPoses.Find(GhostFrames[Index]);
-		UPoseableMeshComponent* Ghost = Pose ? GetOrCreateGhost(GhostIndex) : nullptr;
-		if (!Ghost)
+		const TArray<FGhostPose>* Poses = GhostPoses.Find(GhostFrames[Index]);
+		for (const FGhostPose& Pose : Poses ? *Poses : TArray<FGhostPose>())
 		{
-			continue;
-		}
-		if (Ghost->GetSkinnedAsset() != Mesh->GetSkeletalMeshAsset())
-		{
-			Ghost->SetSkinnedAssetAndUpdate(Mesh->GetSkeletalMeshAsset());
-		}
-		const int32 Distance = FMath::Abs(GhostFrames[Index] - CurrentFrame) / FMath::Max(1, Settings->GhostStep);
-		const float Opacity = FMath::Clamp(0.4f - 0.08f * (Distance - 1), 0.12f, 0.4f);
-		for (int32 Slot = 0; Slot < Ghost->GetNumMaterials(); ++Slot)
-		{
-			UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(Ghost->GetMaterial(Slot));
-			if (!Instance || Instance->Parent != GhostMaterial)
+			UPoseableMeshComponent* Ghost = GetOrCreateGhost(GhostIndex);
+			if (!Ghost)
 			{
-				Instance = UMaterialInstanceDynamic::Create(GhostMaterial, Ghost);
-				Ghost->SetMaterial(Slot, Instance);
+				continue;
 			}
-			Instance->SetVectorParameterValue(TEXT("Color"), GhostIsBefore[Index] ? BeforeColor : AfterColor);
-			Instance->SetScalarParameterValue(TEXT("Opacity"), Opacity);
+			if (Ghost->GetSkinnedAsset() != Pose.Asset)
+			{
+				Ghost->SetSkinnedAssetAndUpdate(Pose.Asset);
+			}
+			const int32 Distance = FMath::Abs(GhostFrames[Index] - CurrentFrame) / FMath::Max(1, Settings->GhostStep);
+			const float Opacity = FMath::Clamp(0.4f - 0.08f * (Distance - 1), 0.12f, 0.4f);
+			for (int32 Slot = 0; Slot < Ghost->GetNumMaterials(); ++Slot)
+			{
+				UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(Ghost->GetMaterial(Slot));
+				if (!Instance || Instance->Parent != GhostMaterial)
+				{
+					Instance = UMaterialInstanceDynamic::Create(GhostMaterial, Ghost);
+					Ghost->SetMaterial(Slot, Instance);
+				}
+				Instance->SetVectorParameterValue(TEXT("Color"), GhostIsBefore[Index] ? BeforeColor : AfterColor);
+				Instance->SetScalarParameterValue(TEXT("Opacity"), Opacity);
+			}
+			if (Ghost->BoneSpaceTransforms.Num() == Pose.BoneSpaceTransforms.Num())
+			{
+				Ghost->BoneSpaceTransforms = Pose.BoneSpaceTransforms;
+			}
+			Ghost->SetWorldTransform(Pose.ComponentTransform);
+			Ghost->MarkRefreshTransformDirty();
+			Ghost->RefreshBoneTransforms();
+			Ghost->SetVisibility(true);
+			++GhostIndex;
 		}
-		if (Ghost->BoneSpaceTransforms.Num() == Pose->BoneSpaceTransforms.Num())
-		{
-			Ghost->BoneSpaceTransforms = Pose->BoneSpaceTransforms;
-		}
-		Ghost->SetWorldTransform(Pose->ComponentTransform);
-		Ghost->MarkRefreshTransformDirty();
-		Ghost->RefreshBoneTransforms();
-		Ghost->SetVisibility(true);
-		++GhostIndex;
 	}
 	for (int32 Index = GhostIndex; Index < Ghosts.Num(); ++Index)
 	{
@@ -457,7 +504,6 @@ void FAnimBenchViewAids::Rebuild()
 	}
 	UE_LOG(LogTemp, Verbose, TEXT("AnimBench view aids: %d ghosts, %d trajectories"), GhostIndex, Trails.Num());
 }
-
 void FAnimBenchViewAids::Draw(const FSceneView* View, FPrimitiveDrawInterface* PDI) const
 {
 	for (const FTrail& Trail : Trails)
