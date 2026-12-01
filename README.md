@@ -7,7 +7,7 @@ AnimBench gives every animation its own asset and its own tab: the character, it
 - Works with any skeletal mesh and skeleton. Uses the Control Rig made for your character, or a basic FK rig that works on anything.
 - The Control Rig is always a layer, so you can adjust existing animations instead of starting over.
 - Create Control Rig: makes a rig (FK, IK arms and legs, a Backwards Solve) for a skeleton that has none.
-- Box select, undo and redo, auto-key, Sequencer's curve editor, Key Pose, copy, paste and mirror poses, a Pose Library and a tween slider.
+- Box select, undo and redo, auto-key, Sequencer's curve editor, Key Pose, copy, paste and mirror poses, a Pose Library, Control Groups (select an arm or a hand with one click, with starter groups for any rig) and a tween slider.
 - Onion skin, trajectories and preview attachments (props on sockets).
 - Notifies, sync markers and montage sections on the timeline; export to an Animation Sequence and Montage, with checks before export.
 - Paired animations: two characters on one timeline, Match to Other Character, one exported animation per character in a shared space.

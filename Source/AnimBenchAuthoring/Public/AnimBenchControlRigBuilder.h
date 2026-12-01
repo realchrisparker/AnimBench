@@ -17,6 +17,8 @@ struct FAnimBenchRigBuildReport
 	TArray<FString> IKLimbs;
 	/** True when an existing rig was rebuilt in place. */
 	bool bReplaced = false;
+	/** How many starter Control Groups (issue #42) were made for the rig; groups it already had by name are kept. */
+	int32 NumStarterGroups = 0;
 
 	/** One line for a notification, for example "CR_Mannequin: 62 FK controls, IK on arm_l, arm_r, leg_l, leg_r." */
 	ANIMBENCHAUTHORING_API FText Describe(const UObject* Rig) const;
@@ -30,7 +32,8 @@ struct FAnimBenchRigBuildReport
  *   does not skin, when they have only helper bones below them);
  * - IK for each arm and leg it finds (a hand or foot control, a pole control for the elbow or knee, and an IK switch, on for legs);
  * - a Forward Solve (the controls drive the bones) and a Backwards Solve (the bones drive the controls), so it can sit as a layer over an
- *   animation and reproduce it exactly while it has no keys.
+ *   animation and reproduce it exactly while it has no keys;
+ * - the starter Control Groups (arms, legs, fingers...; issue #42) in its AnimBench Control Groups asset.
  *
  * Only Epic's own Control Rig nodes are used, so the rig works without AnimBench.
  */

@@ -8,6 +8,7 @@
 #include "Templates/SubclassOf.h"
 #include "AnimBenchEditorLibrary.generated.h"
 
+class UAnimBenchControlGroups;
 class UAnimBenchSequence;
 class UAnimNotify;
 class UAnimSequence;
@@ -185,12 +186,24 @@ public:
 	static int32 KeyPose(UAnimBenchSequence* Sequence, bool bOnlySelected = false, FName Role = NAME_None);
 
 	/**
-	 * Keys the character's pose at the playhead onto the Control Rig, then removes the animation clips, the same as Base Animation >
-	 * Key Pose and Remove Clips: the character keeps the pose as rig keys. The sequence's AnimBench tab must be open. Returns false
-	 * and logs why when there is nothing to do.
+	 * Keys the pose the animation clips give at the playhead onto the Control Rig, then removes the clips, the same as Base Animation >
+	 * Key Pose and Remove Clips: the character keeps the pose as rig keys. Rig keys on the playhead's frame are kept on top of the pose;
+	 * keys on other frames are not part of it. The sequence's AnimBench tab must be open. Returns false and logs why when there is
+	 * nothing to do.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys")
 	static bool KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	/**
+	 * Keys the selected controls so they land where Animation puts them, the same as Base Animation > Match Selected to Animation:
+	 * on every frame of the playback range (bWholeRange; frame N takes Animation's frame N, looping) or on the playhead's frame. The
+	 * animation under the rig and the other controls stay as they are. Controls names the controls to match (for example
+	 * ["foot_l_ik_ctrl", "foot_r_ik_ctrl"]); left empty, the controls selected in the tab are used. The sequence's AnimBench tab must
+	 * be open. Undoable. Returns the number of controls keyed: 0 (and logs why) when there are none to match or the animation does not
+	 * fit the character.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Keys", meta = (AutoCreateRefTerm = "Controls"))
+	static int32 MatchSelectedToAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation, bool bWholeRange, const TArray<FName>& Controls, FName Role = NAME_None);
 
 	/**
 	 * Bakes the animation clips into rig keys on every frame of the playback range, then removes the clips, the same as Base Animation
@@ -249,6 +262,51 @@ public:
 	/** The Pose Library folder (Project Settings > AnimBench), for example /Game/AnimBench/Poses. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Pose Library")
 	static FString GetPoseLibraryFolder();
+
+	// ---- Control Groups (issue #42): named groups of the rig's controls, kept in one asset per rig. The tab must be open. ----
+
+	/** The names of the groups of the character's rig (for the Basic FK rig: of its skeleton). Empty when there are none. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static TArray<FString> GetControlGroups(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	/** The control names of a group (empty when there is no such group). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static TArray<FName> GetControlGroupControls(UAnimBenchSequence* Sequence, const FString& Group, FName Role = NAME_None);
+
+	/**
+	 * Makes a group of Controls; left empty, the controls selected in the tab. The rig's Control Groups asset is made when it has none
+	 * (Project Settings > AnimBench > Control Groups Folder; not saved). Undoable. False (and logs why) when the name is taken or empty.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups", meta = (AutoCreateRefTerm = "Controls"))
+	static bool CreateControlGroup(UAnimBenchSequence* Sequence, const FString& Group, const TArray<FName>& Controls, FName Role = NAME_None);
+
+	/**
+	 * Selects a group's controls, the same as clicking it in the Control Groups panel: bAdd adds them to the selection (Shift+click),
+	 * bRemove takes them out of it (Ctrl+click), bMirrored uses the other side's controls (Alt+click). Returns how many of the group's
+	 * controls the rig has, -1 when there is no such group.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static int32 SelectControlGroup(UAnimBenchSequence* Sequence, const FString& Group, bool bAdd = false, bool bMirrored = false, bool bRemove = false, FName Role = NAME_None);
+
+	/** Deletes a group. Undoable. False when there is no such group. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static bool DeleteControlGroup(UAnimBenchSequence* Sequence, const FString& Group, FName Role = NAME_None);
+
+	/**
+	 * The panel's Starter Groups: makes the common groups (Root, Torso, Legs, Head, Left/Right Arm, Left/Right Fingers, Hands, Left/Right
+	 * Leg, Feet) from
+	 * the rig's control names. Groups already there by name are kept. Undoable. Returns how many were made, -1 when it could not run.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static int32 CreateStarterControlGroups(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	/** The rig's Control Groups asset, or None when it has none yet. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static UAnimBenchControlGroups* GetControlGroupsAsset(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	/** The names of the controls selected in the tab. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Control Groups")
+	static TArray<FName> GetSelectedControls(UAnimBenchSequence* Sequence, FName Role = NAME_None);
 
 	/**
 	 * Blends the pose at the playhead with a tween tool and keys it, the same as the toolbar's tween slider: the selected controls, or

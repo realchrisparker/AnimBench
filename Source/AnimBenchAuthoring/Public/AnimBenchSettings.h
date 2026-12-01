@@ -83,6 +83,13 @@ public:
 	FDirectoryPath PoseLibraryFolder;
 
 	/**
+	 * Where the Control Groups panel makes each rig's AnimBench Control Groups asset (CG_<rig>, or CG_<skeleton>_FK for the Basic FK
+	 * rig). An asset moved elsewhere is still found by the rig it is for.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Control Groups", meta = (ContentDir))
+	FDirectoryPath ControlGroupsFolder;
+
+	/**
 	 * The foot bones of skeletons whose feet are not foot_l and foot_r, and which way their characters face. The foot tools (Timing menu,
 	 * Content Browser > AnimBench) ask for them the first time they meet such a skeleton and remember the answer here.
 	 */
@@ -186,4 +193,7 @@ public:
 
 	/** The Pose Library folder as a long package path (for example /Game/AnimBench/Poses). */
 	FString GetPoseLibraryFolder() const;
+
+	/** The Control Groups folder as a long package path (for example /Game/AnimBench/ControlGroups). */
+	FString GetControlGroupsFolder() const;
 };

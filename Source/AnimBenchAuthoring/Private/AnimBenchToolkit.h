@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Channels/MovieSceneFloatChannel.h"
 #include "ControlRigAssetReference.h"
 #include "EditorUndoClient.h"
 #include "Toolkits/AssetEditorToolkit.h"
@@ -156,9 +157,11 @@ public:
 	int32 KeyPose(bool bOnlySelected);
 
 	/**
-	 * Keys the character's pose at the playhead onto the Control Rig, then removes the animation clips, as one undoable step: the
-	 * character keeps the pose, now as rig keys that are saved, exported and editable. Keys the rig already has at other frames keep
-	 * the pose they show (they are keyed again for the missing animation). Returns false with OutError when there is nothing to do.
+	 * Keys the pose the animation clips give at the playhead onto the Control Rig, then removes the clips, as one undoable step: the
+	 * pose becomes rig keys that are saved, exported and editable. When the rig has keys on the playhead's frame, they are part of the
+	 * pose (the character keeps what it shows); keys on other frames are not, so a key held from an earlier pose does not hide the
+	 * clip's pose. Keys the rig already has at other frames keep the pose they show (they are keyed again for the missing animation).
+	 * Returns false with OutError when there is nothing to do.
 	 */
 	bool KeyPoseAndRemoveClips(FText& OutError);
 
@@ -167,6 +170,15 @@ public:
 	 * control), so a shipped animation can be edited key by key. One undoable step, with a progress bar on long ranges.
 	 */
 	bool BakeClipsToRigKeys(FText& OutError);
+
+	/**
+	 * Match Selected to Animation (#41): keys the selected controls so they land where Animation puts them, on every frame of the
+	 * playback range (bWholeRange) or on the playhead's frame. The animation under the rig and the other controls stay as they are;
+	 * frame N takes Animation's frame N, looping when it is shorter. One undoable step. Returns the number of controls keyed, or 0
+	 * with OutError (nothing selected, an animation that does not fit the character). OnlyControls, when not empty, is used in place
+	 * of the selection (Python).
+	 */
+	int32 MatchSelectedToAnimation(UAnimSequenceBase* Animation, bool bWholeRange, FText& OutError, const TArray<FName>& OnlyControls = TArray<FName>());
 
 	/**
 	 * Copies the pose of the selected controls (bOnlySelected) or of all controls to AnimBench's pose clipboard: the values they have at
@@ -206,6 +218,47 @@ public:
 	bool CopyLibraryPose(UObject* Pose, FText& OutError);
 	/** Selects the controls a library pose has values for. */
 	bool SelectLibraryPoseControls(UObject* Pose);
+
+	// ---- Control Groups (issue #42) ----
+
+	/**
+	 * The Control Groups asset of the active character's rig (for the Basic FK rig: of its skeleton), or null when there is none yet.
+	 * With bCreate a missing one is made (Project Settings > AnimBench > Control Groups Folder); OutError says why it could not be.
+	 */
+	class UAnimBenchControlGroups* GetControlGroups(bool bCreate, FText* OutError = nullptr) const;
+	/** What the active character's groups are for, as the panel shows it: the rig's name, or "Basic FK rig on SK_Mannequin". */
+	FText GetControlGroupsOwnerName() const;
+	/** The controls selected on the active character. */
+	TArray<FName> GetSelectedControls() const;
+	enum class EGroupSelect : uint8
+	{
+		Replace,
+		Add,
+		Remove
+	};
+	/**
+	 * Selects a group's controls on the active character (bMirrored: the other side's, foot_l -> foot_r), replacing the selection, adding
+	 * to it or taking them out of it. Returns how many of the group's controls the rig has (OutMissing: how many it lacks), or -1 when
+	 * there is no such group.
+	 */
+	int32 SelectControlGroup(const FString& Group, EGroupSelect Mode, bool bMirrored, int32* OutMissing = nullptr);
+	/** Makes a group of Controls (empty: the selected controls), as one undoable step. False with OutError (no name, name taken, nothing). */
+	bool CreateControlGroup(const FString& Name, const TArray<FName>& Controls, FText& OutError);
+	/** Adds the selected controls to a group (bAdd) or takes them out of it, as one undoable step. How many changed; -1 for no such group. */
+	int32 ChangeControlGroupMembers(const FString& Group, bool bAdd);
+	bool RenameControlGroup(const FString& Group, const FString& NewName, FText& OutError);
+	bool SetControlGroupColor(const FString& Group, const FLinearColor& Color);
+	bool DeleteControlGroup(const FString& Group);
+	/** Makes the group for the other side (Left Arm -> Right Arm, with the mirrored controls), as one undoable step. */
+	bool CreateMirroredControlGroup(const FString& Group, FText& OutMessage);
+	/** Keys the group's controls at the playhead with the values they have now, as one undoable step; the selection stays. How many keyed. */
+	int32 KeyControlGroup(const FString& Group);
+	/**
+	 * Starter Groups: makes the common groups (Root, Torso, Legs, Head, arms, fingers, Hands, legs, Feet) for the active character's rig from its control
+	 * names, as one undoable step. Groups that already exist by name are left alone. Returns how many were made, -1 when it could not run;
+	 * OutMessage says what happened.
+	 */
+	int32 CreateStarterControlGroups(FText& OutMessage);
 
 	/**
 	 * Blends the pose at the playhead with a tween tool, the same as the toolbar's tween slider, as one undoable step: the selected
@@ -339,6 +392,9 @@ private:
 	TSharedRef<SDockTab> SpawnTab_Details(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_Timeline(const FSpawnTabArgs& Args);
 	TSharedRef<SDockTab> SpawnTab_PoseLibrary(const FSpawnTabArgs& Args);
+	TSharedRef<SDockTab> SpawnTab_ControlGroups(const FSpawnTabArgs& Args);
+	/** Sets Controls at the playhead to their own values with "always key", so they are keyed (KeyPose, Key Group). Call in a transaction. */
+	void KeyControlsNow(UControlRig& ControlRig, UMovieSceneControlRigParameterSection* Section, const TArray<FName>& Controls);
 	/** Takes the viewport (without controls, gizmos or onion skin) as the asset's Content Browser thumbnail. */
 	void CapturePoseThumbnail(UObject* Asset);
 
@@ -384,8 +440,28 @@ private:
 	 * the reference pose) and keys those controls at the playhead, as one undoable step.
 	 */
 	bool PasteFKPose(const TMap<FName, FTransform>& Pose, bool bMirrored, const FText& TransactionText);
-	/** Keys the pose the clips give on each of Frames (tick resolution) onto the rig, then removes the clips, as one undoable step. */
-	bool KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError);
+	/**
+	 * Keys the pose the clips give on each of Frames (tick resolution) onto the rig, then removes the clips, as one undoable step.
+	 * With bClipsOnly the pose is the clips' alone: the rig's keys are left out while it is measured.
+	 */
+	bool KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError, bool bClipsOnly = false);
+	/** True when any of the rig's float channels has a key on Frame (tick resolution). */
+	static bool HasRigKeyAt(const UMovieSceneControlRigParameterSection* Section, FFrameNumber Frame);
+	/** The rig's float channels set aside (MuteRigKeys) while a pose is measured without its keys, to be put back (RestoreRigKeys). */
+	struct FMutedRigKeys
+	{
+		TArray<FMovieSceneFloatChannel*> Channels;
+		TArray<FMovieSceneFloatChannel> Saved;
+	};
+	static FMutedRigKeys MuteRigKeys(UMovieSceneControlRigParameterSection* Section);
+	static void RestoreRigKeys(UMovieSceneControlRigParameterSection* Section, FMutedRigKeys& Muted);
+	/** The timeline frames (tick resolution) of the playback range, its last frame included (Export bakes it too). */
+	TArray<FFrameNumber> GetPlaybackRangeFrames() const;
+	/** Base Animation > Match Selected to Animation: the frames choice and an animation picker. */
+	void FillMatchAnimationMenu(FMenuBuilder& MenuBuilder);
+	/** An asset picker of the animations the active character can use; OnPicked runs after the menus close. */
+	TSharedRef<SWidget> MakeAnimationPicker(TFunction<void(UAnimSequenceBase*)> OnPicked, const FString& SettingsName);
+	bool bMatchAnimationWholeRange = true;
 	/**
 	 * Keys Controls at the playhead so the rig produces Targets again (values from CaptureRigOutput), whatever is underneath now. The
 	 * rig must have been evaluated at the playhead (EvaluateCharacterNow).
@@ -580,6 +656,7 @@ private:
 	static const FName DetailsTabId;
 	static const FName TimelineTabId;
 	static const FName PoseLibraryTabId;
+	static const FName ControlGroupsTabId;
 	/** Sequencer's curve editor tab (the name Sequencer looks for). */
 	static const FName SequencerCurvesTabId;
 

@@ -44,6 +44,7 @@ public class AnimBenchAuthoring : ModuleRules
 			"ClassViewer",
 			"MainFrame",
 			"ApplicationCore",
+			"AppFramework", // the color picker (Control Groups)
 			"ControlRigEditor",
 			"ControlRigDeveloper", // Create Control Rig: building a rig's hierarchy and graph
 			"RigVMDeveloper",

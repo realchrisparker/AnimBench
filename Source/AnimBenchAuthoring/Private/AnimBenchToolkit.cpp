@@ -21,6 +21,7 @@
 #include "ClassViewerFilter.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "ClassViewerModule.h"
+#include "SAnimBenchControlGroups.h"
 #include "SAnimBenchPoseLibrary.h"
 #include "ObjectTools.h"
 #include "ImageUtils.h"
@@ -101,6 +102,7 @@ const FName FAnimBenchToolkit::DetailsTabId(TEXT("AnimBench_Details"));
 const FName FAnimBenchToolkit::TimelineTabId(TEXT("AnimBench_Timeline"));
 const FName FAnimBenchToolkit::SequencerCurvesTabId(TEXT("SequencerGraphEditor"));
 const FName FAnimBenchToolkit::PoseLibraryTabId(TEXT("AnimBench_PoseLibrary"));
+const FName FAnimBenchToolkit::ControlGroupsTabId(TEXT("AnimBench_ControlGroups"));
 const FName FAnimBenchToolkit::PreviewSettingsTabId(TEXT("AnimBench_PreviewSceneSettings"));
 
 namespace AnimBenchToolkitPrivate
@@ -1056,8 +1058,9 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 
 	CreateDetailsView();
 
-	// Left: the viewport over the timeline. Right: Details (with the Preview Scene Settings tab beside it, closed) over the Pose Library.
-	const TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("AnimBench_Layout_v3")
+	// Left: the viewport over the timeline. Right: Details (with the Preview Scene Settings tab beside it, closed) over the Pose Library
+	// and the Control Groups, which share a tab well.
+	const TSharedRef<FTabManager::FLayout> Layout = FTabManager::NewLayout("AnimBench_Layout_v4")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -1100,6 +1103,8 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 					FTabManager::NewStack()
 					->SetSizeCoefficient(0.45f)
 					->AddTab(PoseLibraryTabId, ETabState::OpenedTab)
+					->AddTab(ControlGroupsTabId, ETabState::OpenedTab)
+					->SetForegroundTab(PoseLibraryTabId)
 				)
 			)
 		);
@@ -3311,7 +3316,15 @@ void FAnimBenchToolkit::ExtendToolbar()
 					KeyPose(bAnySelected);
 				})),
 				NAME_None,
-				LOCTEXT("KeyPoseButton", "Key Pose"),
+				TAttribute<FText>::CreateSPLambda(this, [this]()
+				{
+					// Says what a click keys: "Key Selected (8)" while controls are selected, "Key Pose" (every control) otherwise.
+					UMovieSceneControlRigParameterSection* Section = nullptr;
+					UControlRig* ControlRig = GetRigAndSection(Section);
+					const int32 Selected = ControlRig && !ControlRig->GetHierarchy()->GetSelectedKeys(ERigElementType::Control).IsEmpty()
+						? GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ true).Num() : 0;
+					return Selected > 0 ? FText::Format(LOCTEXT("KeySelectedButton", "Key Selected ({0})"), Selected) : LOCTEXT("KeyPoseButton", "Key Pose");
+				}),
 				LOCTEXT("KeyPoseTooltip", "Key the Control Rig at the playhead with the pose it has now: the selected controls, or every control when none is selected."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.SetKeyAll"));
 
@@ -3888,52 +3901,30 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 	}
 	else
 	{
-		const auto OnPicked = [this](const FAssetData& Asset)
+		MenuBuilder.AddWidget(MakeAnimationPicker([this](UAnimSequenceBase* Animation)
 		{
-			FSlateApplication::Get().DismissAllMenus();
 			FText Error;
-			if (!SetBaseAnimation(Cast<UAnimSequenceBase>(Asset.GetAsset()), Error))
+			if (!SetBaseAnimation(Animation, Error))
 			{
 				FNotificationInfo Info(Error);
 				Info.ExpireDuration = 6.f;
 				FSlateNotificationManager::Get().AddNotification(Info);
 			}
-		};
-
-		FAssetPickerConfig Config;
-		Config.OnAssetSelected = FOnAssetSelected::CreateSPLambda(this, OnPicked);
-		Config.OnAssetEnterPressed = FOnAssetEnterPressed::CreateSPLambda(this, [OnPicked](const TArray<FAssetData>& Assets)
-		{
-			if (!Assets.IsEmpty())
-			{
-				OnPicked(Assets[0]);
-			}
-		});
-		Config.OnShouldFilterAsset = FOnShouldFilterAsset::CreateSPLambda(this, [this](const FAssetData& Asset)
-		{
-			return !Sequence->CanUseAsBaseAnimation(Asset, ActiveRole);
-		});
-		Config.Filter.ClassPaths.Add(UAnimSequenceBase::StaticClass()->GetClassPathName());
-		Config.Filter.bRecursiveClasses = true;
-		Config.bAllowNullSelection = false;
-		Config.bAddFilterUI = true;
-		Config.bShowTypeInColumnView = false;
-		Config.InitialAssetViewType = EAssetViewType::List;
-		Config.SaveSettingsName = TEXT("AnimBenchBaseAnimationPicker");
-		Config.bFocusSearchBoxWhenOpened = true;
-
-		const USequencerSettings* Settings = Sequencer.IsValid() ? Sequencer->GetSequencerSettings() : nullptr;
-		FContentBrowserModule& ContentBrowser = FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
-		MenuBuilder.AddWidget(
-			SNew(SBox)
-			.WidthOverride(Settings ? Settings->GetAssetBrowserWidth() : 500.f)
-			.HeightOverride(Settings ? Settings->GetAssetBrowserHeight() : 400.f)
-			[
-				ContentBrowser.Get().CreateAssetPicker(Config)
-			],
-			FText::GetEmpty(), /*bNoIndent*/ true);
+		}, TEXT("AnimBenchBaseAnimationPicker")), FText::GetEmpty(), /*bNoIndent*/ true);
 	}
 	MenuBuilder.EndSection();
+
+	if (!RoleMesh().IsNull())
+	{
+		MenuBuilder.AddSeparator();
+		MenuBuilder.AddSubMenu(
+			LOCTEXT("MatchAnimationEntry", "Match Selected to Animation"),
+			LOCTEXT("MatchAnimationTooltip", "Key the selected controls so they land where another animation puts them (the feet and knees of another idle, for example). The animation under the rig and the other controls stay as they are. Pick the frames, then the animation."),
+			FNewMenuDelegate::CreateSP(this, &FAnimBenchToolkit::FillMatchAnimationMenu),
+			/*bInOpenSubMenuOnClick*/ false,
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Snap"),
+			/*bInShouldCloseWindowAfterMenuSelection*/ false); // stays open while the frames are picked
+	}
 
 	const UMovieSceneSkeletalAnimationTrack* Track = Sequence->GetMovieScene()->FindTrack<UMovieSceneSkeletalAnimationTrack>(RoleBinding());
 	if (Track && !Track->GetAllSections().IsEmpty())
@@ -3941,7 +3932,7 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 		MenuBuilder.AddSeparator();
 		MenuBuilder.AddMenuEntry(
 			LOCTEXT("KeyPoseAndRemoveClipsEntry", "Key Pose and Remove Clips"),
-			LOCTEXT("KeyPoseAndRemoveClipsTooltip", "Key the character's pose at the playhead onto the Control Rig, then remove the animation clips. The character keeps the pose, now as rig keys you can edit. Use it to start from a pose taken from an animation."),
+			LOCTEXT("KeyPoseAndRemoveClipsTooltip", "Key the animation's pose at the playhead onto the Control Rig, then remove the animation clips. The character keeps the pose, now as rig keys you can edit. Keys on this frame stay on top of it; keys on other frames don't change it. Use it to start from a pose taken from an animation, or to take poses from several animations onto different frames."),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Sequencer.KeyTriangle20"),
 			FUIAction(FExecuteAction::CreateSPLambda(this, [this]()
 			{
@@ -3970,6 +3961,82 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeBaseAnimationMenu()
 			FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::RemoveAllAnimationClips)));
 	}
 	return MenuBuilder.MakeWidget();
+}
+
+TSharedRef<SWidget> FAnimBenchToolkit::MakeAnimationPicker(TFunction<void(UAnimSequenceBase*)> OnPicked, const FString& SettingsName)
+{
+	// The animations the character can use (its skeleton, no Montages or mesh-space additives).
+	const auto Pick = [OnPicked](const FAssetData& Asset)
+	{
+		FSlateApplication::Get().DismissAllMenus();
+		OnPicked(Cast<UAnimSequenceBase>(Asset.GetAsset()));
+	};
+	FAssetPickerConfig Config;
+	Config.OnAssetSelected = FOnAssetSelected::CreateSPLambda(this, Pick);
+	Config.OnAssetEnterPressed = FOnAssetEnterPressed::CreateSPLambda(this, [Pick](const TArray<FAssetData>& Assets)
+	{
+		if (!Assets.IsEmpty())
+		{
+			Pick(Assets[0]);
+		}
+	});
+	Config.OnShouldFilterAsset = FOnShouldFilterAsset::CreateSPLambda(this, [this](const FAssetData& Asset)
+	{
+		return !Sequence->CanUseAsBaseAnimation(Asset, ActiveRole);
+	});
+	Config.Filter.ClassPaths.Add(UAnimSequenceBase::StaticClass()->GetClassPathName());
+	Config.Filter.bRecursiveClasses = true;
+	Config.bAllowNullSelection = false;
+	Config.bAddFilterUI = true;
+	Config.bShowTypeInColumnView = false;
+	Config.InitialAssetViewType = EAssetViewType::List;
+	Config.SaveSettingsName = SettingsName;
+	Config.bFocusSearchBoxWhenOpened = true;
+
+	const USequencerSettings* Settings = Sequencer.IsValid() ? Sequencer->GetSequencerSettings() : nullptr;
+	FContentBrowserModule& ContentBrowser = FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
+	return SNew(SBox)
+		.WidthOverride(Settings ? Settings->GetAssetBrowserWidth() : 500.f)
+		.HeightOverride(Settings ? Settings->GetAssetBrowserHeight() : 400.f)
+		[
+			ContentBrowser.Get().CreateAssetPicker(Config)
+		];
+}
+
+void FAnimBenchToolkit::FillMatchAnimationMenu(FMenuBuilder& MenuBuilder)
+{
+	// Picking the animation closes the menus (MakeAnimationPicker).
+	MenuBuilder.BeginSection("MatchFrames", LOCTEXT("MatchAnimationFramesSection", "Frames"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("MatchAnimationRange", "Playback Range"),
+		LOCTEXT("MatchAnimationRangeTooltip", "Key every frame of the playback range: the controls follow the other animation's motion. Frame N takes its frame N; a shorter animation loops."),
+		FSlateIcon(),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { bMatchAnimationWholeRange = true; }), FCanExecuteAction(),
+			FIsActionChecked::CreateSPLambda(this, [this]() { return bMatchAnimationWholeRange; })),
+		NAME_None, EUserInterfaceActionType::RadioButton);
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("MatchAnimationFrame", "This Frame"),
+		LOCTEXT("MatchAnimationFrameTooltip", "Key the playhead's frame only, with the other animation's pose at the same time."),
+		FSlateIcon(),
+		FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { bMatchAnimationWholeRange = false; }), FCanExecuteAction(),
+			FIsActionChecked::CreateSPLambda(this, [this]() { return !bMatchAnimationWholeRange; })),
+		NAME_None, EUserInterfaceActionType::RadioButton);
+	MenuBuilder.EndSection();
+
+	MenuBuilder.BeginSection("MatchAnimation", LOCTEXT("MatchAnimationPickSection", "Match the selected controls to"));
+	MenuBuilder.AddWidget(MakeAnimationPicker([this](UAnimSequenceBase* Animation)
+	{
+		FText Error;
+		const int32 Keyed = MatchSelectedToAnimation(Animation, bMatchAnimationWholeRange, Error);
+		if (Keyed == 0)
+		{
+			AnimBenchToolkitPrivate::ShowToast(Error, false);
+			return;
+		}
+		AnimBenchToolkitPrivate::ShowToast(FText::Format(LOCTEXT("MatchAnimationDone", "{0} {0}|plural(one=control,other=controls) matched to {1}."),
+			Keyed, FText::FromString(Animation->GetName())), true);
+	}, TEXT("AnimBenchMatchAnimationPicker")), FText::GetEmpty(), /*bNoIndent*/ true);
+	MenuBuilder.EndSection();
 }
 
 TArray<UMovieSceneSection*> FAnimBenchToolkit::GetAllAnimationClips() const
@@ -4092,6 +4159,12 @@ int32 FAnimBenchToolkit::KeyPose(bool bOnlySelected)
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("KeyPose", "Key Pose"));
+	KeyControlsNow(*ControlRig, Section, Controls);
+	return Controls.Num();
+}
+
+void FAnimBenchToolkit::KeyControlsNow(UControlRig& ControlRig, UMovieSceneControlRigParameterSection* Section, const TArray<FName>& Controls)
+{
 	if (Section)
 	{
 		Section->Modify();
@@ -4100,13 +4173,12 @@ int32 FAnimBenchToolkit::KeyPose(bool bOnlySelected)
 	for (const FName& Name : Controls)
 	{
 		// Setting a control to its own value with "always key" keys it at the playhead, the same way a gizmo drag does.
-		ControlRig->SetControlValueImpl(Name, ControlRig->GetControlValue(Name), /*bNotify*/ true, Context, /*bSetupUndo*/ false);
+		ControlRig.SetControlValueImpl(Name, ControlRig.GetControlValue(Name), /*bNotify*/ true, Context, /*bSetupUndo*/ false);
 	}
 	if (Sequencer.IsValid())
 	{
 		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
 	}
-	return Controls.Num();
 }
 
 bool FAnimBenchToolkit::KeyPoseAndRemoveClips(FText& OutError)
@@ -4115,7 +4187,30 @@ bool FAnimBenchToolkit::KeyPoseAndRemoveClips(FText& OutError)
 	{
 		return false;
 	}
-	return KeyClipsOntoRig({ Sequencer->GetLocalTime().Time.RoundToFrame() }, LOCTEXT("KeyPoseAndRemoveClips", "Key Pose and Remove Clips"), OutError);
+	// A key on another frame holds (or blends) into this one, and when a base animation was set under it, it was keyed to undo that
+	// animation there (Keep Keyed Poses). Measured with it, the pose would be the old key's, not the clip's: the second of two poses
+	// taken from two animations would come out as the first. Keys on this very frame are the user's edits to this pose and stay in.
+	const FFrameNumber Frame = Sequencer->GetLocalTime().Time.RoundToFrame();
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	GetRigAndSection(Section);
+	const bool bClipsOnly = Section && !HasRigKeyAt(Section, Frame);
+	return KeyClipsOntoRig({ Frame }, LOCTEXT("KeyPoseAndRemoveClips", "Key Pose and Remove Clips"), OutError, bClipsOnly);
+}
+
+bool FAnimBenchToolkit::HasRigKeyAt(const UMovieSceneControlRigParameterSection* Section, FFrameNumber Frame)
+{
+	if (!Section)
+	{
+		return false;
+	}
+	for (const FMovieSceneFloatChannel* Channel : Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>())
+	{
+		if (Channel && Channel != &Section->Weight && Channel->GetTimes().Contains(Frame))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 bool FAnimBenchToolkit::BakeClipsToRigKeys(FText& OutError)
@@ -4124,7 +4219,11 @@ bool FAnimBenchToolkit::BakeClipsToRigKeys(FText& OutError)
 	{
 		return false;
 	}
-	// Every timeline frame of the playback range, its last frame included (Export bakes it too).
+	return KeyClipsOntoRig(GetPlaybackRangeFrames(), LOCTEXT("BakeClipsToRigKeys", "Bake Clips to Rig Keys"), OutError);
+}
+
+TArray<FFrameNumber> FAnimBenchToolkit::GetPlaybackRangeFrames() const
+{
 	int32 StartFrame = 0, EndFrame = 0;
 	Sequence->GetPlaybackFrames(StartFrame, EndFrame);
 	const UMovieScene* MovieScene = Sequence->GetMovieScene();
@@ -4133,10 +4232,45 @@ bool FAnimBenchToolkit::BakeClipsToRigKeys(FText& OutError)
 	{
 		Frames.Add(FFrameRate::TransformTime(FFrameTime(Frame), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).RoundToFrame());
 	}
-	return KeyClipsOntoRig(Frames, LOCTEXT("BakeClipsToRigKeys", "Bake Clips to Rig Keys"), OutError);
+	return Frames;
 }
 
-bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError)
+FAnimBenchToolkit::FMutedRigKeys FAnimBenchToolkit::MuteRigKeys(UMovieSceneControlRigParameterSection* Section)
+{
+	// With no keys a layered rig gives the pose underneath exactly (the FK rig too), so the float keys are set aside while that pose is
+	// measured; the section must be marked changed to be read again. (The section's Weight does not do this: a layered rig ignores it.)
+	FMutedRigKeys Muted;
+	if (!Section)
+	{
+		return Muted;
+	}
+	for (FMovieSceneFloatChannel* Channel : Section->GetChannelProxy().GetChannels<FMovieSceneFloatChannel>())
+	{
+		if (Channel && Channel != &Section->Weight && Channel->GetNumKeys() > 0)
+		{
+			Muted.Channels.Add(Channel);
+			Muted.Saved.Add(*Channel);
+			Channel->GetData().Reset();
+		}
+	}
+	Section->MarkAsChanged();
+	return Muted;
+}
+
+void FAnimBenchToolkit::RestoreRigKeys(UMovieSceneControlRigParameterSection* Section, FMutedRigKeys& Muted)
+{
+	for (int32 Index = 0; Index < Muted.Channels.Num(); ++Index)
+	{
+		*Muted.Channels[Index] = MoveTemp(Muted.Saved[Index]);
+	}
+	if (Section && !Muted.Channels.IsEmpty())
+	{
+		Section->MarkAsChanged();
+	}
+	Muted = FMutedRigKeys();
+}
+
+bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, const FText& TransactionText, FText& OutError, bool bClipsOnly)
 {
 	const TArray<UMovieSceneSection*> Clips = GetAllAnimationClips();
 	if (Clips.IsEmpty())
@@ -4178,6 +4312,9 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 	FScopedSlowTask Progress(Frames.Num() * 2.0f, TransactionText);
 	Progress.MakeDialogDelayed(1.0f);
 
+	// The clips' pose alone: the rig's keys are set aside while it is measured, and put back before anything is recorded for undo.
+	FMutedRigKeys Muted = bClipsOnly ? MuteRigKeys(Section) : FMutedRigKeys();
+
 	// What the rig produces on each frame with the clips.
 	TArray<TMap<FName, FTransform>> Before;
 	Before.Reserve(Frames.Num());
@@ -4188,6 +4325,8 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		EvaluateCharacterNow();
 		Before.Add(CaptureRigOutput(*ControlRig, Controls));
 	}
+
+	RestoreRigKeys(Section, Muted);
 
 	Sequence->GetMovieScene()->Modify();
 	RemoveAnimationClips(Clips);
@@ -4276,6 +4415,136 @@ void FAnimBenchToolkit::KeyRigOutput(UControlRig& ControlRig, const TArray<FName
 			break;
 		}
 	}
+}
+
+int32 FAnimBenchToolkit::MatchSelectedToAnimation(UAnimSequenceBase* Animation, bool bWholeRange, FText& OutError, const TArray<FName>& OnlyControls)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	UMovieScene* MovieScene = Sequence ? Sequence->GetMovieScene() : nullptr;
+	const FGuid Binding = RoleBinding();
+	if (!ControlRig || !Section || !Sequencer.IsValid() || !MovieScene || !Binding.IsValid() || !MovieScene->FindBinding(Binding))
+	{
+		OutError = LOCTEXT("MatchAnimNoRig", "The character has no Control Rig to key.");
+		return 0;
+	}
+	if (!Animation || !Sequence->CanUseAsBaseAnimation(FAssetData(Animation), ActiveRole))
+	{
+		OutError = FText::Format(LOCTEXT("MatchAnimDoesNotFit", "{0} cannot be used: it is not made for the Preview Mesh's skeleton, or it is a Montage or a mesh-space additive animation."),
+			FText::FromString(Animation ? Animation->GetName() : FString(TEXT("No animation"))));
+		return 0;
+	}
+
+	// Booleans and enums are not added to the animation, so there is nothing to match for them.
+	TArray<FName> Controls = GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ OnlyControls.IsEmpty());
+	Controls.RemoveAll([ControlRig, &OnlyControls](const FName& Name)
+	{
+		const FRigControlElement* Control = ControlRig->GetHierarchy()->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		return !Control || !Control->CanTreatAsAdditive() || (!OnlyControls.IsEmpty() && !OnlyControls.Contains(Name));
+	});
+	if (Controls.IsEmpty())
+	{
+		OutError = OnlyControls.IsEmpty()
+			? LOCTEXT("MatchAnimNothingSelected", "Select the controls to match first (for example the feet and the knees).")
+			: LOCTEXT("MatchAnimNoSuchControls", "None of the named controls can be keyed on this Control Rig.");
+		return 0;
+	}
+	const TArray<FFrameNumber> Frames = bWholeRange ? GetPlaybackRangeFrames() : TArray<FFrameNumber>{ Sequencer->GetLocalTime().Time.RoundToFrame() };
+	if (Frames.IsEmpty())
+	{
+		OutError = LOCTEXT("MatchAnimNoFrames", "The playback range has no frames.");
+		return 0;
+	}
+
+	const FText TransactionText = LOCTEXT("MatchSelectedToAnimation", "Match Selected to Animation");
+	const FScopedTransaction Transaction(TransactionText);
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	// A placed character (the second of a pair) does this in its own space, then is placed again by its keys (see ApplyRolePlacement).
+	const bool bPlaced = IsRolePlaced();
+	if (bPlaced)
+	{
+		ApplyRolePlacement(FTransform::Identity, /*bPlaced*/ false);
+	}
+	FScopedSlowTask Progress(Frames.Num() * 2.0f, TransactionText);
+	Progress.MakeDialogDelayed(1.0f);
+
+	// 1. Where the animation puts the controls: for a moment it is the only clip under the rig, starting on frame 0 like a base
+	// animation and stretched over the range (a clip longer than its animation loops it), with the rig's keys set aside. Everything is
+	// put back before the keys are made; each object is Modify'd before it changes, so Undo restores it.
+	MovieScene->Modify();
+	UMovieSceneSkeletalAnimationTrack* Track = MovieScene->FindTrack<UMovieSceneSkeletalAnimationTrack>(Binding);
+	const bool bNewTrack = Track == nullptr;
+	if (bNewTrack)
+	{
+		Track = MovieScene->AddTrack<UMovieSceneSkeletalAnimationTrack>(Binding);
+	}
+	Track->Modify();
+	TArray<UMovieSceneSection*> Deactivated;
+	for (UMovieSceneSection* Clip : GetAllAnimationClips())
+	{
+		if (Clip->IsActive())
+		{
+			Clip->SetIsActive(false);
+			Deactivated.Add(Clip);
+		}
+	}
+	UMovieSceneSection* TempClip = Track->AddNewAnimationOnRow(FFrameNumber(0), Animation, Track->GetMaxRowIndex() + 1);
+	if (TempClip && TempClip->HasEndFrame() && TempClip->GetExclusiveEndFrame() <= Frames.Last())
+	{
+		TempClip->SetEndFrame(TRangeBound<FFrameNumber>::Exclusive(Frames.Last() + 1));
+	}
+	Sequence->ApplyClipPlacement(ActiveRole, /*bPlaced*/ false); // the same offset as the character's own clips in this space
+	Track->SetRootMotionsDirty();
+	FMutedRigKeys MutedKeys = MuteRigKeys(Section);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+
+	TArray<TMap<FName, FTransform>> Targets;
+	Targets.Reserve(Frames.Num());
+	for (const FFrameNumber& Frame : Frames)
+	{
+		Progress.EnterProgressFrame();
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Frame), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		Targets.Add(CaptureRigOutput(*ControlRig, Controls));
+	}
+
+	RestoreRigKeys(Section, MutedKeys);
+	if (TempClip)
+	{
+		Track->RemoveSection(*TempClip);
+	}
+	for (UMovieSceneSection* Clip : Deactivated)
+	{
+		Clip->SetIsActive(true);
+	}
+	if (bNewTrack)
+	{
+		MovieScene->RemoveTrack(*Track);
+	}
+	else
+	{
+		Track->SetRootMotionsDirty();
+	}
+	Sequencer->RestorePreAnimatedState();
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
+
+	// 2. Key the selected controls there, over what is under them now (the character's own clips and keys).
+	Section->Modify();
+	for (int32 Index = 0; Index < Frames.Num(); ++Index)
+	{
+		Progress.EnterProgressFrame();
+		Sequencer->SetLocalTimeDirectly(FFrameTime(Frames[Index]), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		KeyRigOutput(*ControlRig, Controls, Targets[Index]);
+	}
+	if (bPlaced)
+	{
+		ApplyRolePlacement(FTransform::Identity, /*bPlaced*/ true);
+	}
+
+	Sequencer->SetLocalTimeDirectly(SavedTime);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	return Controls.Num();
 }
 
 TArray<FAnimBenchToolkit::FKeyedPose> FAnimBenchToolkit::CaptureKeyedPoses()
@@ -5124,6 +5393,12 @@ void FAnimBenchToolkit::RegisterTabSpawners(const TSharedRef<FTabManager>& InTab
 		.SetGroup(Category)
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Paste"));
 
+	InTabManager->RegisterTabSpawner(ControlGroupsTabId, FOnSpawnTab::CreateSP(this, &FAnimBenchToolkit::SpawnTab_ControlGroups))
+		.SetDisplayName(LOCTEXT("ControlGroupsTab", "Control Groups"))
+		.SetTooltipText(LOCTEXT("ControlGroupsTabTooltip", "Named groups of the rig's controls: click a group to select its controls."))
+		.SetGroup(Category)
+		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.SelectInViewport"));
+
 	InTabManager->RegisterTabSpawner(PreviewSettingsTabId, FOnSpawnTab::CreateSP(this, &FAnimBenchToolkit::SpawnTab_PreviewSettings))
 		.SetDisplayName(LOCTEXT("PreviewSettingsTab", "Preview Scene Settings"))
 		.SetTooltipText(LOCTEXT("PreviewSettingsTabTooltip", "Lighting, background, floor and post processing of the viewport (Epic's preview scene profiles, shared with the other asset editors)."))
@@ -5150,6 +5425,7 @@ void FAnimBenchToolkit::UnregisterTabSpawners(const TSharedRef<FTabManager>& InT
 	InTabManager->UnregisterTabSpawner(TimelineTabId);
 	InTabManager->UnregisterTabSpawner(SequencerCurvesTabId);
 	InTabManager->UnregisterTabSpawner(PoseLibraryTabId);
+	InTabManager->UnregisterTabSpawner(ControlGroupsTabId);
 	InTabManager->UnregisterTabSpawner(PreviewSettingsTabId);
 }
 
@@ -5168,6 +5444,15 @@ TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_PoseLibrary(const FSpawnTabArgs
 		.Label(LOCTEXT("PoseLibraryTabLabel", "Pose Library"))
 		[
 			SNew(SAnimBenchPoseLibrary, StaticCastSharedRef<FAnimBenchToolkit>(AsShared()))
+		];
+}
+
+TSharedRef<SDockTab> FAnimBenchToolkit::SpawnTab_ControlGroups(const FSpawnTabArgs& Args)
+{
+	return SNew(SDockTab)
+		.Label(LOCTEXT("ControlGroupsTabLabel", "Control Groups"))
+		[
+			SNew(SAnimBenchControlGroups, StaticCastSharedRef<FAnimBenchToolkit>(AsShared()))
 		];
 }
 

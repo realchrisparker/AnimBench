@@ -58,6 +58,7 @@ AnimBench is an editor tool. It adds nothing to your packaged game (see [Packagi
 - **Viewport:** the character with its Control Rig controls. The camera works as in other editor viewports (see [Posing and keying](#6-posing-and-keying)).
 - **Details:** the Preview Mesh and the Control Rig, the playback range, and the export settings. **Preview Scene Settings** opens as a tab beside it (see [Viewport and preview settings](#viewport-and-preview-settings)).
 - **Pose Library:** saved poses to reuse (see [Pose Library](#pose-library)).
+- **Control Groups:** a tab beside the Pose Library. Named groups of controls (Left Arm, Fingers...) that you select with one click (see [Control Groups](#control-groups)).
 - **Timeline:** a full Sequencer. The character has a Control Rig track, and you can add an Animation track or a Transform track to it. Sequencer's curve editor, key menus and playback controls all work as usual.
 
 After Save and Browse, the toolbar has these AnimBench tools, in groups separated by a line:
@@ -147,6 +148,7 @@ What the rig has:
     - **Arms start on FK**: key `arm_l_ik` to 1 to put an arm on IK.
     - Values in between blend.
     - (Keys on AnimBench's layer add to a control's value, which is why a switch counts from 0.)
+- **Control Groups:** the starter groups (Left Arm, Right Leg, Left Fingers and so on) for the new rig, ready in the Control Groups panel (see [Control Groups](#control-groups)).
 - **A Forward Solve and a Backwards Solve**, so it works as AnimBench's layer. With no keys, the animation underneath comes through exactly, IK limbs included.
 - **Only Epic's own nodes.** The rig works without AnimBench: open it in the Control Rig editor to change or add to it, or use it in a Level Sequence.
 
@@ -179,6 +181,7 @@ To animate with a weapon or prop in view, attach it to the character in the **Pr
 - Shift+click adds a control to the selection; Ctrl+click toggles one.
 - **Box select:** press the left mouse button on empty space (not on a control or the gizmo) and drag. The controls inside the box are selected. Hold Shift to add them to the current selection. Clicking empty space clears the selection.
 - Selecting a control also selects its row in the timeline, and the other way round.
+- **Control Groups** select a whole arm, a hand or both legs with one click (see [Control Groups](#control-groups)).
 
 **Moving controls:** drag the gizmo. Switch between move, rotate and scale with the buttons at the top left of the viewport. While auto-key is on (the default), every change is keyed at the playhead.
 
@@ -194,7 +197,7 @@ To animate with a weapon or prop in view, attach it to the character in the **Pr
 
 A left drag without Alt is a box select, not a camera move, as in Epic's Control Rig editor. You can turn this off with Epic's Control Rig Editor setting **Left Mouse Drag Does Marquee** (search for it in **Edit > Editor Preferences**).
 
-**Key Pose** (toolbar): keys the Control Rig at the playhead with the pose it has now, so the pose is held there. With controls selected it keys only those; with none selected it keys every control. Use it to block out key poses, or to lock a pose before you change the frames around it. It is one undo step.
+**Key Pose** (toolbar): keys the Control Rig at the playhead with the pose it has now, so the pose is held there. With controls selected it keys only those, and the button reads **Key Selected (N)**; with none selected it keys every control. Use it to block out key poses, or to lock a pose before you change the frames around it. It is one undo step.
 
 **Pose** (toolbar):
 
@@ -204,6 +207,46 @@ A left drag without Alt is a box select, not a camera move, as in Epic's Control
 - **Mirror Pose** mirrors the whole pose at the playhead (left onto right and right onto left) and keys it.
 
 Each paste is one undo step. Left and right are matched by name, with the rules in **Project Settings > Engine > Animation > Mirroring** (`_l` and `_r`, `Left` and `Right`, and similar). Mirroring assumes the character's reference pose is symmetric, as it is for most characters. With the Basic FK rig, poses are pasted and mirrored as the character looks, so the animation underneath is included.
+
+### Control Groups
+
+A Control Group is a named set of controls, for example **Left Arm**, **Fingers R** or **Legs and Pelvis**. Click it and its controls are selected. Then Key Selected, the tween slider, Copy Pose, Match and Match Selected to Animation work on that part of the body, without picking controls one by one in the viewport.
+
+The **Control Groups** panel is a tab beside the Pose Library. Each group is a colored button with its name and how many controls it has (hover over it to see them).
+
+- **Click:** select the group's controls (the old selection is replaced).
+- **Shift+click:** add them to the selection, for example Left Leg then Shift+click Right Leg for both legs.
+- **Ctrl+click:** take them out of the selection.
+- **Alt+click:** select the other side's controls (right for left, left for right). Left and right are matched by name, with the same rules as Paste Pose Mirrored.
+- **New Group:** makes a group of the selected controls. It asks for a name.
+- **Starter Groups:** makes the usual groups for the character's rig in one click:
+  - **Root**, **Torso** and **Head**;
+  - **Left Arm** and **Right Arm**;
+  - **Left Fingers** and **Right Fingers**, and **Hands**: both hands' fingers;
+  - **Left Leg** and **Right Leg**, **Legs**: both legs from the thigh down (the lower body, below Torso), and **Feet**: both feet (foot, ankle, ball and toe controls, without the thighs, calves and knees).
+
+  Hands, Legs and Feet share their controls with the one-side groups, so for example a foot control is in Left Leg, Legs and Feet.
+
+  The groups come from the rig's control names. AnimBench looks for body-part words such as thigh, calf, foot, upperarm, hand, index, spine and neck, and for the side (`_l`/`_r`, `Left`/`Right`). This works with the Basic FK rig, `CR_Mannequin_Body`, MetaHuman rigs, rigs made by Create Control Rig, and Mixamo-style names. Groups that already exist by name are kept as they are, so clicking it again is safe. Create Control Rig makes these groups for its new rig by itself.
+
+Right-click a group for more:
+
+- **Select**, **Add to Selection**, **Remove from Selection** and **Select Mirrored**: the same as the clicks above.
+- **Key Group:** keys the group's controls at the playhead with the pose they have now. The selection stays as it is.
+- **Add Selected Controls** / **Remove Selected Controls:** change which controls the group has.
+- **Create Mirrored Group:** makes the group for the other side. Left Arm makes Right Arm with the right side's controls; Fist_L makes Fist_R.
+- **Rename**, **Color** and **Delete**.
+- **Show Asset in Content Browser.**
+
+**Where groups are kept.** Groups belong to the rig, not to one AnimBench Sequence. Each rig has one **AnimBench Control Groups** asset, which every sequence that uses the rig shares. That means groups made once for `CR_Mannequin_Body` are there in every sequence that uses it, and you can share them with your team through source control. The asset is made the first time you make a group for a rig:
+
+- It goes in **Project Settings > Plugins > AnimBench > Control Groups Folder** (`/Game/AnimBench/ControlGroups` by default).
+- It is named `CG_<rig>`. `CR_Mannequin_Body` gives `CG_Mannequin_Body`.
+- The Basic FK rig's controls are the skeleton's bones, so its groups are kept per skeleton, as `CG_<skeleton>_FK`.
+
+You can move or rename the asset; AnimBench finds it by the rig it is for. The asset is not saved until you save it (**File > Save All**). Changes to groups can be undone; selecting a group cannot, just like selecting controls in the viewport. With two characters, the panel shows the groups of the active character's rig and selects on that character.
+
+A group may name controls the rig no longer has, for example after the rig was changed. They are skipped, and a message says how many.
 
 ### Pose Library
 
@@ -271,10 +314,21 @@ The Control Rig is always a **layer**. Its keys are added on top of whatever pla
 
 **Starting from a pose in an animation.** Pick the animation with **Base Animation**, move the playhead to the frame you want, then choose **Base Animation > Key Pose and Remove Clips**. The pose at the playhead is keyed onto the Control Rig and the animation clips are removed, so the character keeps the pose as rig keys you can edit, save and export. It is one undo step.
 
+The pose taken is the animation's own pose at the playhead. Keys you already have on that same frame are kept on top of it; keys on other frames are not, so you can build a pose-to-pose animation from several animations: unarmed idle as Base Animation, Key Pose and Remove Clips on frame 0; then the pistol idle as Base Animation, Key Pose and Remove Clips on frame 30. The character moves from one pose to the other between the two keys. (Until you click Key Pose and Remove Clips, frame 30 still shows the frame 0 pose: that key holds to the end of the timeline, and AnimBench keeps it looking the same.)
+
 - With the Basic FK rig the pose is kept exactly.
 - With a rig like `CR_Mannequin_Body` it is kept very closely. Its legs are solved partly from the pose underneath, so the knees can move slightly (a few centimetres).
 - Keys the rig already has on other frames keep the pose they show (see above). To key two poses from one animation, pick it as the Base Animation, use this on the first frame, pick it again, and use this on the second frame.
 - Hidden helper controls are not keyed, so those bones (twist bones, IK targets) go back to their rest pose.
+
+**Taking part of a pose from another animation (Match Selected to Animation).** Select the controls to match, then choose **Base Animation > Match Selected to Animation**, pick the frames, and pick the animation. The selected controls are keyed so they land where that animation puts them; the animation under the rig and the other controls stay as they are. It is one undo step.
+
+For example, to make a pistol idle's legs the same as the unarmed idle's (so the game blends from one idle to the other without the feet sliding): put the pistol idle under the rig with **Base Animation**, select the leg controls, then **Match Selected to Animation > Playback Range** and pick the unarmed idle.
+
+- **Playback Range** (the default) keys every frame of the playback range, so the controls follow the other animation's motion (weight shifts, breathing). Frame N takes that animation's frame N; when it is shorter, it loops. **This Frame** keys the playhead's frame only.
+- Choose what to select by rig. On a rig with IK legs like `CR_Mannequin_Body`, select the feet and knees (the foot IK and pole controls): the feet land where the other animation puts them and the hips keep the base animation. On the Basic FK rig the legs hang from the pelvis, so select the pelvis too for the feet to land in the same place (the upper body then turns with the pelvis).
+- Keys the selected controls already have on those frames are replaced. Controls that are not selected keep their keys.
+- The animation must be made for the character's skeleton (the picker only lists those).
 
 To stack several animation clips, click **+** on the character's **Animation** track (or add the track from the character's **+** (Add) button) and pick more. Trim and blend them as in Sequencer. Clips added this way do not change the playback range: set it yourself.
 
@@ -448,6 +502,7 @@ Version 1 holds at most two characters, and it does not write a Contextual Anima
 - **Helper Bone Patterns:** bones whose Basic FK rig controls are hidden (see [Helper controls](#helper-controls-basic-fk-rig)). `*` matches anything, and case does not matter. The defaults are `ik_*`, `*twist*`, `*weapon*`, `*attach*`, `*socket*`, `*_end`, `VB *`, `interaction` and `center_of_mass`. A changed list applies to an asset the next time it is opened.
 - **Hide Unskinned Bones** (on by default): also hide the Basic FK rig controls of bones the Preview Mesh does not skin.
 - **Pose Library Folder:** where the Pose Library keeps its poses (`/Game/AnimBench/Poses` by default). Its sub-folders are the library's categories.
+- **Control Groups Folder:** where each rig's Control Groups asset is made (`/Game/AnimBench/ControlGroups` by default). See [Control Groups](#control-groups).
 - **Export Checks:**
   - **Check Before Export** (on by default) runs the checks before every export, from the toolbar and from Python.
   - **Severity** sets each check to Error, Warning or Off (see [Checks before exporting](#checks-before-exporting)). The same severities apply when you check existing animations from the Content Browser.
@@ -471,6 +526,7 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `set_base_animation(sequence, animation)` | Same as the Base Animation button: the animation becomes the only clip under the rig, at frame 0, and the playback range is set to its length. With the tab open, keyed poses stay as they look and the playhead stays. The asset must have been opened in its AnimBench tab once. Undoable. |
 | `key_pose(sequence, only_selected=False)` | Same as the Key Pose button: keys the rig at the playhead with its current pose (all controls, or only the selected ones). Returns how many controls were keyed. The tab must be open. Undoable. |
 | `key_pose_and_remove_clips(sequence)` | Same as Base Animation > Key Pose and Remove Clips. The tab must be open. Undoable. |
+| `match_selected_to_animation(sequence, animation, whole_range, controls)` | Same as Base Animation > Match Selected to Animation (Playback Range, or This Frame with `whole_range=False`). `controls` names the controls to match, for example `["foot_l_ik_ctrl", "foot_r_ik_ctrl"]`; pass `[]` to use the controls selected in the tab. Returns the number of controls keyed. The tab must be open. Undoable. |
 | `bake_clips_to_rig_keys(sequence)` | Same as Base Animation > Bake Clips to Rig Keys. The tab must be open. Undoable. |
 | `edit_in_anim_bench(animation)` | Same as Edit in AnimBench in the Content Browser: returns the new AnimBench Sequence (opened, not saved). |
 | `copy_pose(sequence, only_selected=False)`, `paste_pose(sequence, mirrored=False)`, `mirror_pose(sequence)` | Same as the Pose menu, at the playhead. The tab must be open. Pastes are undoable. |
@@ -478,6 +534,11 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `apply_library_pose(sequence, pose, mirrored=False)`, `select_library_pose_controls(sequence, pose)` | Same as the Pose Library's Paste (or Paste Mirrored) and Select Controls. The tab must be open. Pastes are undoable. |
 | `copy_library_pose(sequence, pose)` | Puts a library pose on the pose clipboard, so `paste_pose` or `blend_pose(..., BLEND_TO_COPIED_POSE, amount)` uses it. |
 | `list_library_poses(category)`, `get_pose_library_folder()` | Object paths of the library's poses (both kinds; empty category for all), and the library folder. |
+| `create_starter_control_groups(sequence)` | Same as the Control Groups panel's Starter Groups. Returns how many groups were made (0 when they were all there), -1 when it could not run. The tab must be open. Undoable. |
+| `create_control_group(sequence, group, controls)` | Makes a group of `controls` (names); pass `[]` to use the selected controls. `False` when the name is taken. The tab must be open. Undoable. |
+| `select_control_group(sequence, group, add=False, mirrored=False, remove=False)` | Same as clicking the group (Shift: `add`, Alt: `mirrored`, Ctrl: `remove`). Returns how many of its controls the rig has, -1 when there is no such group. The tab must be open. |
+| `get_control_groups(sequence)`, `get_control_group_controls(sequence, group)`, `delete_control_group(sequence, group)` | The groups' names, a group's control names, and Delete (undoable). The tab must be open. |
+| `get_control_groups_asset(sequence)`, `get_selected_controls(sequence)` | The rig's Control Groups asset (`None` when it has none yet), and the names of the selected controls. The tab must be open. |
 | `blend_pose(sequence, tool, amount)` | Same as the tween slider at the playhead: `tool` is an `unreal.AnimBenchTweenTool` (`TWEEN`, `BLEND_NEIGHBOR`, `PUSH_PULL`, `BLEND_EASE`, `MOVE_RELATIVE`, `SMOOTH_ROUGH`, `BLEND_TO_COPIED_POSE`), `amount` -1 to 1 is -100 % to +100 % (up to ±2 overshoots). Selected controls, or all when none is selected. Returns `False` when there is nothing to blend. The tab must be open. Undoable. |
 | `set_current_frame(sequence, frame)`, `get_current_frame(sequence)` | Move the playhead (timeline frames) or read where it is. The tab must be open. |
 | `fit_playback_range_to_clips(sequence)`, `fit_playback_range_to_keys(sequence)` | Same as Fit to Clips and Fit to Keys. Undoable. The playback range itself can be set with `unreal.MovieSceneSequenceExtensions.set_playback_start` and `set_playback_end`. |
@@ -498,7 +559,7 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `export_animations(sequence, package_name)` | Same as the Export button without its Save dialog: exports to `package_name` (for example `/Game/Anims/AS_Takedown`), creating or replacing the asset (and the Montage). A paired animation exports one per character, `AS_Takedown_Attacker` and `AS_Takedown_Victim`. The export checks run first. Returns the exported animations. |
 | `remove_animation_clips(sequence)` | Same as Base Animation > Remove Animation Clips. Undoable. |
 
-**Paired animations** ([chapter 10](#10-paired-animations-two-characters)). The functions above that act on "the character" (setting the mesh, rig, base animation, keying, poses, the Timing menu, `get_control_rig`, `export_to_anim_sequence`) take an optional `role`: the character's Role Name. Left out, they act on the first character, so scripts written for one character keep working. For example `set_base_animation(sequence, walk, role="Victim")`. These are for the pair itself:
+**Paired animations** ([chapter 10](#10-paired-animations-two-characters)). The functions above that act on "the character" (setting the mesh, rig, base animation, keying, poses, Control Groups, the Timing menu, `get_control_rig`, `export_to_anim_sequence`) take an optional `role`: the character's Role Name. Left out, they act on the first character, so scripts written for one character keep working. For example `set_base_animation(sequence, walk, role="Victim")`. These are for the pair itself:
 
 | Function | What it does |
 | --- | --- |

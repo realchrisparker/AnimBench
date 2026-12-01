@@ -2,6 +2,8 @@
 
 #include "AnimBenchControlRigBuilder.h"
 
+#include "AnimBenchControlGroups.h"
+
 #include "AnimBenchLog.h"
 #include "AnimBenchSettings.h"
 
@@ -298,9 +300,12 @@ FText FAnimBenchRigBuildReport::Describe(const UObject* Rig) const
 	const FText IK = LimbNames.IsEmpty()
 		? LOCTEXT("NoIK", "no arms or legs found for IK, so it is FK only")
 		: FText::Format(LOCTEXT("IKOn", "IK on {0}"), FText::FromString(FString::Join(LimbNames, TEXT(", "))));
-	return FText::Format(LOCTEXT("Describe", "{0} {1}: {2} FK controls, {3}."),
+	const FText Description = FText::Format(LOCTEXT("Describe", "{0} {1}: {2} FK controls, {3}."),
 		bReplaced ? LOCTEXT("Rebuilt", "Rebuilt") : LOCTEXT("Created", "Created"),
 		FText::FromString(GetNameSafe(Rig)), NumFKControls, IK);
+	return NumStarterGroups > 0
+		? FText::Format(LOCTEXT("DescribeGroups", "{0} {1} Control Groups made."), Description, NumStarterGroups)
+		: Description;
 }
 
 UClass* AnimBenchRigBuilder::GetRigAssetClass()
@@ -1005,6 +1010,28 @@ UObject* AnimBenchRigBuilder::CreateControlRig(USkeletalMesh& Mesh, const FStrin
 	}
 	Rig->PropagateHierarchyFromBPToInstances();
 	RigAsset->MarkPackageDirty();
+
+	// The starter Control Groups (issue #42), so the new rig's arms, legs and fingers can be selected with one click.
+	{
+		TArray<AnimBenchControlGroups::FControlInfo> Controls;
+		Hierarchy->ForEach<FRigControlElement>([&Controls](FRigControlElement* Control) -> bool
+		{
+			if (Control->Settings.IsAnimatable())
+			{
+				Controls.Add({ Control->GetFName(), false });
+			}
+			return true;
+		});
+		FText GroupsError;
+		if (UAnimBenchControlGroups* Groups = AnimBenchControlGroups::FindOrCreateGroupsAsset(MakeRigReference(RigAsset).ToSoftObjectPath(), FSoftObjectPath(), GroupsError))
+		{
+			OutReport.NumStarterGroups = AnimBenchControlGroups::AddStarterGroups(*Groups, Controls);
+		}
+		else
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("Create Control Rig: no Control Groups were made: %s"), *GroupsError.ToString());
+		}
+	}
 
 	Progress.EnterProgressFrame(1.0f);
 	UE_LOG(LogAnimBench, Log, TEXT("%s"), *OutReport.Describe(RigAsset).ToString());

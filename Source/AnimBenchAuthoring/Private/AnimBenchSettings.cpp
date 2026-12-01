@@ -22,26 +22,40 @@ UAnimBenchSettings::UAnimBenchSettings()
 	};
 
 	PoseLibraryFolder.Path = TEXT("/Game/AnimBench/Poses");
+	ControlGroupsFolder.Path = TEXT("/Game/AnimBench/ControlGroups");
+}
+
+namespace AnimBenchSettingsPrivate
+{
+	/** A content folder setting as a long package path: the folder picker stores those; a path typed by hand may lack the /Game root. */
+	FString ToPackagePath(const FDirectoryPath& Setting, const TCHAR* Default)
+	{
+		FString Folder = Setting.Path;
+		Folder.TrimStartAndEndInline();
+		while (Folder.EndsWith(TEXT("/")))
+		{
+			Folder.LeftChopInline(1);
+		}
+		if (Folder.IsEmpty())
+		{
+			return Default;
+		}
+		if (!Folder.StartsWith(TEXT("/")))
+		{
+			Folder = TEXT("/Game/") + Folder;
+		}
+		return Folder;
+	}
 }
 
 FString UAnimBenchSettings::GetPoseLibraryFolder() const
 {
-	// The folder picker stores content folders as long package paths; a path typed by hand may lack the /Game root.
-	FString Folder = PoseLibraryFolder.Path;
-	Folder.TrimStartAndEndInline();
-	while (Folder.EndsWith(TEXT("/")))
-	{
-		Folder.LeftChopInline(1);
-	}
-	if (Folder.IsEmpty())
-	{
-		return TEXT("/Game/AnimBench/Poses");
-	}
-	if (!Folder.StartsWith(TEXT("/")))
-	{
-		Folder = TEXT("/Game/") + Folder;
-	}
-	return Folder;
+	return AnimBenchSettingsPrivate::ToPackagePath(PoseLibraryFolder, TEXT("/Game/AnimBench/Poses"));
+}
+
+FString UAnimBenchSettings::GetControlGroupsFolder() const
+{
+	return AnimBenchSettingsPrivate::ToPackagePath(ControlGroupsFolder, TEXT("/Game/AnimBench/ControlGroups"));
 }
 
 bool UAnimBenchSettings::IsHelperBone(const FName& BoneName) const

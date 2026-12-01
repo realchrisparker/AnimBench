@@ -3,6 +3,7 @@
 #include "AnimBenchEditorLibrary.h"
 
 #include "AnimBenchContentBrowser.h"
+#include "AnimBenchControlGroups.h"
 #include "AnimBenchControlRigBuilder.h"
 #include "AnimBenchViewAids.h"
 #include "AnimBenchLog.h"
@@ -453,6 +454,29 @@ bool UAnimBenchEditorLibrary::KeyPoseAndRemoveClips(UAnimBenchSequence* Sequence
 	return true;
 }
 
+int32 UAnimBenchEditorLibrary::MatchSelectedToAnimation(UAnimBenchSequence* Sequence, UAnimSequenceBase* Animation, bool bWholeRange, const TArray<FName>& Controls, FName Role)
+{
+	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
+	if (!Toolkit)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("MatchSelectedToAnimation: open %s in its AnimBench tab first: the rig lives in that tab."), *GetNameSafe(Sequence));
+		return 0;
+	}
+	const int32 RoleIndex = AnimBenchLibraryPrivate::FindRole(Sequence, Role, TEXT("MatchSelectedToAnimation"));
+	if (RoleIndex == INDEX_NONE)
+	{
+		return 0;
+	}
+	const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
+	FText Error;
+	const int32 Keyed = Toolkit->MatchSelectedToAnimation(Animation, bWholeRange, Error, Controls);
+	if (Keyed == 0)
+	{
+		UE_LOG(LogAnimBench, Warning, TEXT("MatchSelectedToAnimation: %s"), *Error.ToString());
+	}
+	return Keyed;
+}
+
 bool UAnimBenchEditorLibrary::BakeClipsToRigKeys(UAnimBenchSequence* Sequence, FName Role)
 {
 	FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
@@ -650,6 +674,122 @@ TArray<FString> UAnimBenchEditorLibrary::ListLibraryPoses(const FString& Categor
 FString UAnimBenchEditorLibrary::GetPoseLibraryFolder()
 {
 	return GetDefault<UAnimBenchSettings>()->GetPoseLibraryFolder();
+}
+
+//------------------------------------------------------------------------------------------------
+// Control Groups (issue #42)
+//------------------------------------------------------------------------------------------------
+
+namespace AnimBenchLibraryPrivate
+{
+	/** Runs Function on the open tab with Role as the active character; Fallback when the tab is closed or there is no such role. */
+	template <typename ResultType, typename FunctionType>
+	ResultType WithOpenRole(UAnimBenchSequence* Sequence, FName Role, const TCHAR* Name, ResultType Fallback, FunctionType&& Function)
+	{
+		FAnimBenchToolkit* Toolkit = FindOpenToolkit(Sequence);
+		if (!Toolkit)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: open %s in its AnimBench tab first: the rig lives in that tab."), Name, *GetNameSafe(Sequence));
+			return Fallback;
+		}
+		const int32 RoleIndex = FindRole(Sequence, Role, Name);
+		if (RoleIndex == INDEX_NONE)
+		{
+			return Fallback;
+		}
+		const FAnimBenchToolkit::FScopedRole RoleScope(*Toolkit, RoleIndex);
+		return Function(*Toolkit);
+	}
+}
+
+TArray<FString> UAnimBenchEditorLibrary::GetControlGroups(UAnimBenchSequence* Sequence, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetControlGroups"), TArray<FString>(), [](FAnimBenchToolkit& Toolkit)
+	{
+		TArray<FString> Names;
+		if (const UAnimBenchControlGroups* Groups = Toolkit.GetControlGroups(/*bCreate*/ false))
+		{
+			for (const FAnimBenchControlGroup& Group : Groups->Groups)
+			{
+				Names.Add(Group.Name);
+			}
+		}
+		return Names;
+	});
+}
+
+TArray<FName> UAnimBenchEditorLibrary::GetControlGroupControls(UAnimBenchSequence* Sequence, const FString& Group, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetControlGroupControls"), TArray<FName>(), [&Group](FAnimBenchToolkit& Toolkit)
+	{
+		const UAnimBenchControlGroups* Groups = Toolkit.GetControlGroups(/*bCreate*/ false);
+		const int32 Index = Groups ? Groups->FindGroup(Group) : INDEX_NONE;
+		return Index == INDEX_NONE ? TArray<FName>() : Groups->Groups[Index].Controls;
+	});
+}
+
+bool UAnimBenchEditorLibrary::CreateControlGroup(UAnimBenchSequence* Sequence, const FString& Group, const TArray<FName>& Controls, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("CreateControlGroup"), false, [&](FAnimBenchToolkit& Toolkit)
+	{
+		FText Error;
+		if (!Toolkit.CreateControlGroup(Group, Controls, Error))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("CreateControlGroup: %s"), *Error.ToString());
+			return false;
+		}
+		return true;
+	});
+}
+
+int32 UAnimBenchEditorLibrary::SelectControlGroup(UAnimBenchSequence* Sequence, const FString& Group, bool bAdd, bool bMirrored, bool bRemove, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SelectControlGroup"), -1, [&](FAnimBenchToolkit& Toolkit)
+	{
+		using EGroupSelect = FAnimBenchToolkit::EGroupSelect;
+		const EGroupSelect Mode = bRemove ? EGroupSelect::Remove : bAdd ? EGroupSelect::Add : EGroupSelect::Replace;
+		const int32 Selected = Toolkit.SelectControlGroup(Group, Mode, bMirrored);
+		if (Selected < 0)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("SelectControlGroup: there is no group called %s."), *Group);
+		}
+		return Selected;
+	});
+}
+
+bool UAnimBenchEditorLibrary::DeleteControlGroup(UAnimBenchSequence* Sequence, const FString& Group, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("DeleteControlGroup"), false, [&Group](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.DeleteControlGroup(Group);
+	});
+}
+
+int32 UAnimBenchEditorLibrary::CreateStarterControlGroups(UAnimBenchSequence* Sequence, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("CreateStarterControlGroups"), -1, [](FAnimBenchToolkit& Toolkit)
+	{
+		FText Message;
+		const int32 Made = Toolkit.CreateStarterControlGroups(Message);
+		UE_LOG(LogAnimBench, Log, TEXT("CreateStarterControlGroups: %s"), *Message.ToString());
+		return Made;
+	});
+}
+
+UAnimBenchControlGroups* UAnimBenchEditorLibrary::GetControlGroupsAsset(UAnimBenchSequence* Sequence, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetControlGroupsAsset"), static_cast<UAnimBenchControlGroups*>(nullptr), [](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.GetControlGroups(/*bCreate*/ false);
+	});
+}
+
+TArray<FName> UAnimBenchEditorLibrary::GetSelectedControls(UAnimBenchSequence* Sequence, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetSelectedControls"), TArray<FName>(), [](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.GetSelectedControls();
+	});
 }
 
 bool UAnimBenchEditorLibrary::BlendPose(UAnimBenchSequence* Sequence, EAnimBenchTweenTool Tool, float Amount, FName Role)

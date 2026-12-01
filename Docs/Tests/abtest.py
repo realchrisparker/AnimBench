@@ -96,3 +96,12 @@ def run_steps(steps, delay=0.6):
 def dirty_outside(folder):
     """Changed (unsaved) packages outside the test folder: should always be empty."""
     return [p.get_path_name() for p in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages() if not p.get_path_name().startswith(folder)]
+
+
+def keep_control_groups_in(folder):
+    """Points Project Settings > AnimBench > Control Groups Folder at folder, so the Control Groups assets a test makes (Create Control
+    Rig makes them too) stay in the test folder. Returns a function that puts the setting back."""
+    settings = unreal.get_default_object(unreal.AnimBenchSettings)
+    old = settings.get_editor_property("control_groups_folder")
+    settings.set_editor_property("control_groups_folder", unreal.DirectoryPath(path=folder))
+    return lambda: settings.set_editor_property("control_groups_folder", old)

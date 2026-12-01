@@ -24,6 +24,7 @@ SHOW_DIALOG = True
 ANIMS = "/Game/Characters/Mannequins/Anims/Unarmed"
 MESH = "/Game/Characters/Mannequins/Meshes/SKM_Manny_Simple"
 FOLDER = abtest.fresh_folder("/Game/_AnimBenchTest/Rig")
+RESTORE_GROUPS_FOLDER = abtest.keep_control_groups_in(FOLDER + "/ControlGroups")  # Create Control Rig makes Control Groups (#42)
 ABL = unreal.AnimBenchEditorLibrary
 R = abtest.Results("AnimBench #40: Create Control Rig")
 lib = unreal.EditorAssetLibrary
@@ -263,6 +264,7 @@ def rebuild_check():
 
 
 def finish():
+    RESTORE_GROUPS_FOLDER()
     R.check("No asset outside the test folder changed", not abtest.dirty_outside("/Game/_AnimBenchTest"), str(abtest.dirty_outside("/Game/_AnimBenchTest")))
     R.finish(SHOW_DIALOG, "AB_Rig is open with CR_TestManny: frame 10 has the left foot lifted by its IK target and the left arm on IK.\n"
                           "Delete /Game/_AnimBenchTest when you are done (don't save it).")
