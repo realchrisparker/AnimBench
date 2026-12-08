@@ -29,6 +29,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "RigVMEditorAsset.h"
+#include "RigVMFunctions/Math/RigVMFunction_MathBool.h"
 #include "RigVMFunctions/Math/RigVMFunction_MathFloat.h"
 #include "RigVMFunctions/Math/RigVMFunction_MathQuaternion.h"
 #include "RigVMFunctions/Math/RigVMFunction_MathTransform.h"
@@ -40,9 +41,12 @@
 #include "Rigs/RigHierarchyController.h"
 #include "Units/Execution/RigUnit_BeginExecution.h"
 #include "Units/Execution/RigUnit_InverseExecution.h"
+#include "Units/Execution/RigUnit_PrepareForExecution.h"
 #include "Units/Highlevel/Hierarchy/RigUnit_TwoBoneIKSimple.h"
 #include "Units/Hierarchy/RigUnit_GetControlTransform.h"
 #include "Units/Hierarchy/RigUnit_GetTransform.h"
+#include "Units/Hierarchy/RigUnit_ProjectTransformToNewParent.h"
+#include "Units/Hierarchy/RigUnit_SetControlVisibility.h"
 #include "Units/Hierarchy/RigUnit_SetTransform.h"
 
 #define LOCTEXT_NAMESPACE "AnimBenchControlRigBuilder"
@@ -79,16 +83,6 @@ namespace AnimBenchRigBuilderPrivate
 		return ESide::Center;
 	}
 
-	FLinearColor GetSideColor(ESide Side, bool bIK)
-	{
-		switch (Side)
-		{
-		case ESide::Left:  return bIK ? FLinearColor(0.35f, 0.75f, 1.0f) : FLinearColor(0.0f, 0.35f, 1.0f);
-		case ESide::Right: return bIK ? FLinearColor(1.0f, 0.45f, 0.35f) : FLinearColor(1.0f, 0.08f, 0.04f);
-		default:           return bIK ? FLinearColor(1.0f, 0.95f, 0.45f) : FLinearColor(1.0f, 0.8f, 0.0f);
-		}
-	}
-
 	struct FBone
 	{
 		FName Name;
@@ -101,24 +95,209 @@ namespace AnimBenchRigBuilderPrivate
 		FName Control;
 	};
 
+	/** An arm or leg: the three bones its FK and IK work on, and the ones that go with them. */
 	struct FLimb
 	{
-		FString Name;      // arm_l, leg_r
 		ESide Side = ESide::Center;
 		bool bLeg = false;
-		int32 A = INDEX_NONE; // upper arm / thigh
-		int32 B = INDEX_NONE; // lower arm / calf
-		int32 C = INDEX_NONE; // hand / foot
-		FVector PoleWorld = FVector::ZeroVector;
-		FVector PoleDirectionInB = FVector::ZeroVector; // which way the pole goes from the elbow or knee, in that bone's space
-		double PoleDistance = 0.0;
-		FQuat RestRotation = FQuat::Identity;           // the hand or foot's world rotation in the reference pose
-		double LengthA = 0.0;
-		double LengthB = 0.0;
-		FName IKControl;
-		FName PoleControl;
-		FName SwitchControl;
+		int32 Number = 1;            // 2 for a second left arm, and so on
+		int32 A = INDEX_NONE;        // upper arm / thigh
+		int32 B = INDEX_NONE;        // lower arm / calf
+		int32 C = INDEX_NONE;        // hand / foot
+		int32 Ball = INDEX_NONE;     // the toes' first bone, of a leg
+		int32 Clavicle = INDEX_NONE; // of an arm
+		FVector PoleDirection = FVector::ZeroVector; // which way the elbow or knee points in the reference pose
 	};
+
+	/** Which bone is what. Anything not found is INDEX_NONE or empty. */
+	struct FBody
+	{
+		FVector Forward = FVector::RightVector; // +X, -X, +Y or -Y; Unreal's characters face +Y
+		int32 Pelvis = INDEX_NONE;
+		int32 Head = INDEX_NONE;
+		TArray<int32> Spine; // from the pelvis up
+		TArray<int32> Neck;
+		TArray<FLimb> Limbs;
+	};
+
+	FBody FindBody(const TArray<FBone>& Bones, double Height)
+	{
+		FBody Body;
+		const auto Lower = [&Bones](int32 Index) { return Bones[Index].Name.ToString().ToLower(); };
+		const auto IsUnder = [&Bones](int32 Index, int32 Above)
+		{
+			while (Index != INDEX_NONE && Index != Above)
+			{
+				Index = Bones[Index].Parent;
+			}
+			return Index == Above;
+		};
+		const auto PosableParent = [&Bones, &Lower](int32 Index)
+		{
+			int32 Parent = Bones[Index].Parent;
+			while (Parent != INDEX_NONE && (!Bones[Parent].bKeep || Lower(Parent).Contains(TEXT("twist")) || Lower(Parent).Contains(TEXT("roll"))))
+			{
+				Parent = Bones[Parent].Parent;
+			}
+			return Parent;
+		};
+		const auto ToToes = [&Bones, &Lower, Height](int32 Foot)
+		{
+			int32 Found = INDEX_NONE;
+			for (const int32 Child : Bones[Foot].Children)
+			{
+				const bool bNamed = Lower(Child).Contains(TEXT("ball")) || Lower(Child).Contains(TEXT("toe"));
+				const double Distance = (Bones[Child].Global.GetLocation() - Bones[Foot].Global.GetLocation()).Size2D();
+				if (Bones[Child].bKeep && Distance > Height * 0.02 && (bNamed || Found == INDEX_NONE))
+				{
+					Found = Child;
+					if (bNamed)
+					{
+						break;
+					}
+				}
+			}
+			return Found;
+		};
+
+		// Arms and legs: a hand or foot (the topmost bone of its kind), then the two posable bones above it.
+		for (int32 C = 0; C < Bones.Num(); ++C)
+		{
+			const bool bHand = Lower(C).Contains(TEXT("hand"));
+			const bool bFoot = Lower(C).Contains(TEXT("foot"));
+			const ESide Side = GetSide(Bones[C].Name.ToString());
+			if (!Bones[C].bKeep || (!bHand && !bFoot) || Side == ESide::Center || Bones[C].Parent == INDEX_NONE
+				|| Lower(Bones[C].Parent).Contains(bHand ? TEXT("hand") : TEXT("foot"))) // LeftHandIndex1 is a finger, not a hand
+			{
+				continue;
+			}
+			FLimb Limb;
+			Limb.bLeg = bFoot;
+			Limb.Side = Side;
+			Limb.C = C;
+			Limb.B = PosableParent(C);
+			Limb.A = Limb.B != INDEX_NONE ? PosableParent(Limb.B) : INDEX_NONE;
+			if (Limb.A == INDEX_NONE || Bones[Limb.A].Parent == INDEX_NONE
+				|| Body.Limbs.ContainsByPredicate([&Limb](const FLimb& Other) { return Other.A == Limb.A || Other.B == Limb.B; })
+				|| (Bones[Limb.B].Global.GetLocation() - Bones[Limb.A].Global.GetLocation()).Size() < Height * 0.04
+				|| (Bones[Limb.C].Global.GetLocation() - Bones[Limb.B].Global.GetLocation()).Size() < Height * 0.04)
+			{
+				continue;
+			}
+			Limb.Ball = bFoot ? ToToes(C) : INDEX_NONE;
+			Body.Limbs.Add(Limb);
+		}
+
+		// Which way the character faces: from the feet to the toes.
+		FVector Forward = FVector::ZeroVector;
+		for (const FLimb& Limb : Body.Limbs)
+		{
+			if (Limb.Ball != INDEX_NONE)
+			{
+				Forward += (Bones[Limb.Ball].Global.GetLocation() - Bones[Limb.C].Global.GetLocation()).GetSafeNormal2D();
+			}
+		}
+		if (!Forward.IsNearlyZero(0.1))
+		{
+			Body.Forward = FMath::Abs(Forward.X) > FMath::Abs(Forward.Y) ? FVector(FMath::Sign(Forward.X), 0.0, 0.0) : FVector(0.0, FMath::Sign(Forward.Y), 0.0);
+		}
+
+		// The pelvis: by name, else the bone both legs hang from.
+		const auto HoldsLegs = [&Body, &IsUnder](int32 Index)
+		{
+			return !Body.Limbs.ContainsByPredicate([&IsUnder, Index](const FLimb& Limb) { return Limb.bLeg && (Limb.A == Index || !IsUnder(Limb.A, Index)); });
+		};
+		for (int32 Index = 0; Index < Bones.Num() && Body.Pelvis == INDEX_NONE; ++Index)
+		{
+			const bool bNamed = Lower(Index).Contains(TEXT("pelvis")) || Lower(Index).Contains(TEXT("hips")) || Lower(Index).EndsWith(TEXT("hip"));
+			if (bNamed && Bones[Index].bKeep && GetSide(Bones[Index].Name.ToString()) == ESide::Center && HoldsLegs(Index))
+			{
+				Body.Pelvis = Index;
+			}
+		}
+		if (const FLimb* Leg = Body.Limbs.FindByPredicate([](const FLimb& Limb) { return Limb.bLeg; }); Leg && Body.Pelvis == INDEX_NONE)
+		{
+			for (int32 Index = Bones[Leg->A].Parent; Index != INDEX_NONE && Body.Pelvis == INDEX_NONE; Index = Bones[Index].Parent)
+			{
+				Body.Pelvis = HoldsLegs(Index) ? Index : INDEX_NONE;
+			}
+		}
+		if (Body.Pelvis == INDEX_NONE)
+		{
+			Body.Limbs.Empty(); // not a body: every bone gets a plain FK control
+			return Body;
+		}
+
+		// The head, and the bones from the pelvis to it: spine, then neck. Without a head, up to the last spine bone.
+		int32 Top = INDEX_NONE;
+		for (int32 Index = Body.Pelvis + 1; Index < Bones.Num(); ++Index)
+		{
+			if (!Bones[Index].bKeep || GetSide(Bones[Index].Name.ToString()) != ESide::Center || !IsUnder(Index, Body.Pelvis))
+			{
+				continue;
+			}
+			if (Lower(Index).Contains(TEXT("head")) && (Body.Head == INDEX_NONE || (Lower(Index) == TEXT("head") && Lower(Body.Head) != TEXT("head"))))
+			{
+				Body.Head = Index;
+			}
+			if (Lower(Index).Contains(TEXT("spine")) || Lower(Index).Contains(TEXT("chest")))
+			{
+				Top = Index;
+			}
+		}
+		for (int32 Index = Body.Head != INDEX_NONE ? Bones[Body.Head].Parent : Top; Index != INDEX_NONE && Index != Body.Pelvis; Index = Bones[Index].Parent)
+		{
+			const bool bNeck = Body.Head != INDEX_NONE && Body.Spine.IsEmpty() && Lower(Index).Contains(TEXT("neck"));
+			(bNeck ? Body.Neck : Body.Spine).Insert(Index, 0);
+		}
+
+		// What is left for each limb: its clavicle, its number, and which way it bends (one that is as good as straight bends as knees and elbows do).
+		const auto IsTrunk = [&Body](int32 Index) { return Index == Body.Pelvis || Index == Body.Head || Body.Spine.Contains(Index) || Body.Neck.Contains(Index); };
+		Body.Limbs.RemoveAll([&IsTrunk, &IsUnder, &Body](const FLimb& Limb) { return IsTrunk(Limb.A) || IsTrunk(Limb.B) || IsTrunk(Limb.C) || !IsUnder(Limb.A, Body.Pelvis); });
+		TArray<int32> Clavicles;
+		for (int32 Index = 0; Index < Body.Limbs.Num(); ++Index)
+		{
+			FLimb& Limb = Body.Limbs[Index];
+			for (int32 Before = 0; Before < Index; ++Before)
+			{
+				Limb.Number += Body.Limbs[Before].bLeg == Limb.bLeg && Body.Limbs[Before].Side == Limb.Side ? 1 : 0;
+			}
+			const int32 Above = PosableParent(Limb.A);
+			if (!Limb.bLeg && Above != INDEX_NONE && !IsTrunk(Above) && !Clavicles.Contains(Above))
+			{
+				Limb.Clavicle = Above;
+				Clavicles.Add(Above);
+			}
+			const FVector A = Bones[Limb.A].Global.GetLocation();
+			const FVector AToB = Bones[Limb.B].Global.GetLocation() - A;
+			const FVector Bend = AToB - AToB.ProjectOnTo(Bones[Limb.C].Global.GetLocation() - A);
+			Limb.PoleDirection = Bend.Size() > AToB.Size() * 0.005 ? Bend.GetSafeNormal() : (Limb.bLeg ? Body.Forward : -Body.Forward);
+		}
+		return Body;
+	}
+
+	/** Where each bone points: towards its children, weighted by how much hangs below each; a bone without children goes on as its parent does. */
+	TArray<FVector> GetBoneDirections(const TArray<FBone>& Bones)
+	{
+		TArray<FVector> Directions;
+		for (const FBone& Bone : Bones)
+		{
+			FVector Sum = FVector::ZeroVector;
+			for (const int32 Child : Bone.Children)
+			{
+				if (Bones[Child].bKeep)
+				{
+					Sum += (Bones[Child].Global.GetLocation() - Bone.Global.GetLocation()).GetSafeNormal() * Bones[Child].SubtreeSize;
+				}
+			}
+			if (Sum.IsNearlyZero() && Bone.Parent != INDEX_NONE)
+			{
+				Sum = Bone.Global.GetLocation() - Bones[Bone.Parent].Global.GetLocation();
+			}
+			Directions.Add(Sum.GetSafeNormal());
+		}
+		return Directions;
+	}
 
 	FString VectorText(const FVector& V)
 	{
@@ -136,17 +315,7 @@ namespace AnimBenchRigBuilderPrivate
 
 	FString KeyText(FName Name, ERigElementType Type)
 	{
-		return FString::Printf(TEXT("(Type=%s,Name=\"%s\")"), Type == ERigElementType::Bone ? TEXT("Bone") : TEXT("Control"), *Name.ToString());
-	}
-
-	FString KeyArrayText(const TArray<FName>& Names, const TArray<ERigElementType>& Types)
-	{
-		TArray<FString> Parts;
-		for (int32 Index = 0; Index < Names.Num(); ++Index)
-		{
-			Parts.Add(KeyText(Names[Index], Types[Index]));
-		}
-		return TEXT("(") + FString::Join(Parts, TEXT(",")) + TEXT(")");
+		return FString::Printf(TEXT("(Type=%s,Name=\"%s\")"), Type == ERigElementType::Bone ? TEXT("Bone") : Type == ERigElementType::Null ? TEXT("Null") : TEXT("Control"), *Name.ToString());
 	}
 
 	/** Adds nodes and links to one graph, remembering the first thing that failed. */
@@ -185,11 +354,6 @@ namespace AnimBenchRigBuilderPrivate
 			}
 		}
 
-		void Exec(const URigVMNode* From, const URigVMNode* To)
-		{
-			Link(From, TEXT("ExecutePin"), To, TEXT("ExecutePin"));
-		}
-
 		void Fail(const FString& Error)
 		{
 			UE_LOG(LogAnimBench, Warning, TEXT("Create Control Rig: %s."), *Error);
@@ -226,10 +390,9 @@ namespace AnimBenchRigBuilderPrivate
 	}
 
 	/**
-	 * The control's shape transform: the shape turned so its ring goes round LocalDirection (in the bone's space), sized to Radius cm.
-	 * BoneScale undoes the bone's own scale, which the control inherits through its offset.
+	 * The control's shape transform: the shape turned so its ring goes round LocalDirection (in the control's space), sized to Radius cm.
 	 */
-	FTransform MakeShapeTransform(const IControlRigEditorAssetInterface& Rig, FName ShapeName, const FVector& LocalDirection, double Radius, double BoneScale)
+	FTransform MakeShapeTransform(const IControlRigEditorAssetInterface& Rig, FName ShapeName, const FVector& LocalDirection, double Radius)
 	{
 		FVector Normal(1.0, 0.0, 0.0);
 		double ShapeRadius = 50.0;
@@ -238,7 +401,7 @@ namespace AnimBenchRigBuilderPrivate
 			UE_LOG(LogAnimBench, Verbose, TEXT("Create Control Rig: shape %s not found; its size is a guess."), *ShapeName.ToString());
 		}
 		const FQuat Rotation = LocalDirection.IsNearlyZero() ? FQuat::Identity : FQuat::FindBetweenNormals(Normal, LocalDirection.GetSafeNormal());
-		const double Scale = Radius / (ShapeRadius * FMath::Max(BoneScale, UE_KINDA_SMALL_NUMBER));
+		const double Scale = Radius / ShapeRadius;
 		return FTransform(Rotation, FVector::ZeroVector, FVector(Scale));
 	}
 
@@ -285,6 +448,743 @@ namespace AnimBenchRigBuilderPrivate
 		OutError = FText::Format(LOCTEXT("NotARig", "{0} already exists and is not a Control Rig. Pick another name."), FText::FromString(AssetName));
 		OutAsset = nullptr;
 		return nullptr;
+	}
+
+	/** A control's look: its shape in Unreal's default shape library, its color, and the shape's own transform (for a 163 cm tall skeleton). */
+	struct FStyle
+	{
+		const TCHAR* Shape;
+		FLinearColor Color;
+		FVector Scale = FVector::OneVector;
+		FVector Location = FVector::ZeroVector;
+		FQuat Rotation = FQuat::Identity;
+	};
+
+	/** The colors of the Unreal mannequin's own rig (CR_Mannequin_Body). */
+	namespace Colors
+	{
+		const FLinearColor Yellow(1.0f, 0.964687f, 0.0f);
+		const FLinearColor Body(1.0f, 0.069961f, 0.0f);
+		const FLinearColor Hips(1.0f, 0.499101f, 0.093138f);
+		const FLinearColor Tangent(1.0f, 0.6778f, 0.416667f);
+		const FLinearColor Spine1(1.0f, 0.21245f, 0.0f);
+		const FLinearColor Spine2(1.0f, 0.413216f, 0.0f);
+		const FLinearColor Spine3(1.0f, 0.777094f, 0.0f);
+		const FLinearColor HeadIK(0.745f, 0.462246f, 0.0f);
+		const FLinearColor Left(0.0f, 0.023085f, 0.411458f);
+		const FLinearColor LeftPivot(0.083577f, 0.101973f, 0.6f);
+		const FLinearColor Right(0.509804f, 0.0f, 0.0f);
+		const FLinearColor RightBright(1.0f, 0.0f, 0.0f);
+		const FLinearColor RightPivot(0.557292f, 0.142225f, 0.142225f);
+	}
+
+	/** How the bones of the mannequin's left side (and middle) are turned: which way each bone's X and Y point. */
+	enum class EBoneKind : uint8 { Leg, Foot, Ball, Clavicle, Arm, Hand, Finger, Thumb };
+
+	FQuat MakeRotation(const FVector& X, const FVector& Y)
+	{
+		const FVector AxisX = X.GetSafeNormal(UE_SMALL_NUMBER, FVector::ForwardVector);
+		FVector AxisY = (Y - FVector::DotProduct(Y, AxisX) * AxisX).GetSafeNormal();
+		if (AxisY.IsNearlyZero())
+		{
+			FVector Unused;
+			AxisX.FindBestAxisVectors(AxisY, Unused);
+		}
+		return FQuat(FMatrix(AxisX, AxisY, FVector::CrossProduct(AxisX, AxisY), FVector::ZeroVector));
+	}
+
+	/** A rotation with the given axes of another: MakeRotation(its X, Y...) written as "which of From's axes". */
+	FQuat Reaxis(const FQuat& From, const FVector& X, const FVector& Y)
+	{
+		return MakeRotation(From.RotateVector(X), From.RotateVector(Y));
+	}
+
+	/** Adds the rig's nulls and controls, remembering where each one is and which bone places it (for the Construction Event). */
+	struct FLayout
+	{
+		struct FPlaced
+		{
+			FRigElementKey Key;
+			int32 Bone = INDEX_NONE;
+			bool bTurnsWithBone = true;
+			FTransform Global;
+		};
+
+		URigHierarchyController* Controller = nullptr;
+		URigHierarchy* Hierarchy = nullptr;
+		double Size = 1.0; // the character's size compared to the mannequin
+		TArray<FPlaced> Placed;
+		TMap<FRigElementKey, FTransform> Globals;
+		FString FirstError;
+
+		FTransform ParentGlobal(const FRigElementKey& Parent) const
+		{
+			const FTransform* Found = Globals.Find(Parent);
+			return Found ? *Found : FTransform::Identity;
+		}
+
+		FRigElementKey Remember(const FRigElementKey& Key, const FString& Name, const FTransform& Global, int32 Bone, bool bTurnsWithBone)
+		{
+			if (!Key.IsValid())
+			{
+				FirstError = FirstError.IsEmpty() ? Name : FirstError;
+				return Key;
+			}
+			Globals.Add(Key, Global);
+			if (Bone != INDEX_NONE)
+			{
+				Placed.Add({ Key, Bone, bTurnsWithBone, Global });
+			}
+			return Key;
+		}
+
+		FRigElementKey Null(const FString& Name, const FRigElementKey& Parent, const FTransform& Global, int32 Bone)
+		{
+			return Remember(Controller->AddNull(FName(*Name), Parent, Global.GetRelativeTransform(ParentGlobal(Parent)), /*bTransformInGlobal*/ false, false, false), Name, Global, Bone, true);
+		}
+
+		FRigElementKey Control(const FString& Name, const FRigElementKey& Parent, const FTransform& Global, int32 Bone, bool bTurnsWithBone, const FStyle& Style,
+			const TArray<FRigElementKey>& Spaces = {})
+		{
+			const FTransform Shape(Style.Rotation, Style.Location * Size, Style.Scale * Size);
+			return ControlWithShape(Name, Parent, Global, Bone, bTurnsWithBone, Style.Shape, Style.Color, Shape, Spaces);
+		}
+
+		FRigElementKey ControlWithShape(const FString& Name, const FRigElementKey& Parent, const FTransform& Global, int32 Bone, bool bTurnsWithBone, const TCHAR* ShapeName,
+			const FLinearColor& Color, const FTransform& Shape, const TArray<FRigElementKey>& Spaces = {})
+		{
+			FRigControlSettings Settings;
+			Settings.ControlType = ERigControlType::EulerTransform;
+			Settings.AnimationType = ERigControlAnimationType::AnimationControl;
+			Settings.ShapeName = ShapeName;
+			Settings.ShapeColor = Color;
+			Settings.bShapeVisible = true;
+			for (const FRigElementKey& Space : Spaces)
+			{
+				if (Space.IsValid())
+				{
+					Settings.Customization.AvailableSpaces.Emplace(Space);
+				}
+			}
+			return Remember(Controller->AddControl(FName(*Name), Parent, Settings, FRigControlValue::Make(FEulerTransform::Identity),
+				Global.GetRelativeTransform(ParentGlobal(Parent)), Shape, false, false), Name, Global, Bone, bTurnsWithBone);
+		}
+
+		/** A switch or slider that shows with its parent control (an animation channel). */
+		FName Channel(const FString& Name, const FRigElementKey& Parent, ERigControlType Type, float Value, const TCHAR* DisplayName, float Maximum = 1.0f)
+		{
+			FRigControlSettings Settings;
+			Settings.ControlType = Type;
+			Settings.AnimationType = ERigControlAnimationType::AnimationChannel;
+			Settings.DisplayName = DisplayName;
+			Settings.bGroupWithParentControl = true;
+			FRigControlValue Initial = FRigControlValue::Make(Value > 0.5f);
+			if (Type == ERigControlType::Float)
+			{
+				Settings.SetupLimitArrayForType(/*bLimitTranslation*/ true, true, true);
+				Settings.MinimumValue = FRigControlValue::Make(0.0f);
+				Settings.MaximumValue = FRigControlValue::Make(Maximum);
+				Initial = FRigControlValue::Make(Value);
+			}
+			const FRigElementKey Key = Controller->AddControl(FName(*Name), Parent, Settings, Initial, FTransform::Identity, FTransform::Identity, false, false);
+			if (!Key.IsValid() && FirstError.IsEmpty())
+			{
+				FirstError = Name;
+			}
+			return Key.Name;
+		}
+	};
+
+	/** "This element keeps its place on that one": what the Project To New Parent loops of the graph go over. */
+	struct FFollow
+	{
+		FRigElementKey Item;
+		FRigElementKey Target;
+	};
+
+	/** The graph, with helpers for the parts the solves are made of. Nodes run in the order Then() and Loop() are called. */
+	struct FSolve : FGraph
+	{
+		FString LastNode;
+		FString LastPin;
+		FVector2D Cursor = FVector2D::ZeroVector;
+
+		void Begin(const URigVMNode* Event, const FVector2D& At)
+		{
+			LastNode = Event ? Event->GetName() : FString();
+			LastPin = TEXT("ExecutePin");
+			Cursor = At;
+		}
+
+		FVector2D At(double X, double Y) const { return Cursor + FVector2D(X, Y); }
+
+		/** Starts the next block of nodes to the right, with a comment box around it. */
+		void Block(const FString& Comment, double Width, double Height)
+		{
+			Controller->AddCommentNode(Comment, Cursor - FVector2D(40.0, 90.0), FVector2D(Width, Height), FLinearColor(0.08f, 0.08f, 0.1f), FString(), false);
+		}
+
+		void LinkPins(const FString& From, const FString& To)
+		{
+			if (!Controller->AddLink(From, To, /*bSetupUndoRedo*/ false))
+			{
+				Fail(FString::Printf(TEXT("could not link %s to %s"), *From, *To));
+			}
+		}
+
+		URigVMNode* Then(URigVMNode* Node, const TCHAR* Pin = TEXT("ExecutePin"))
+		{
+			if (Node)
+			{
+				LinkPins(LastNode + TEXT(".") + LastPin, Node->GetName() + TEXT(".") + Pin);
+				LastNode = Node->GetName();
+				LastPin = Pin;
+			}
+			return Node;
+		}
+
+		URigVMNode* Array(ERigVMOpCode Code, UScriptStruct* Struct, const TCHAR* CPPType, const FVector2D& Position, const FString& Values)
+		{
+			URigVMNode* Node = Controller->AddArrayNode(Code, CPPType, Struct, Position, FString(), false, false);
+			if (!Node)
+			{
+				Fail(TEXT("could not add an array node"));
+				return nullptr;
+			}
+			if (!Values.IsEmpty())
+			{
+				Set(Node, TEXT("Array"), Values);
+			}
+			return Node;
+		}
+
+		static FString KeysText(const TArray<FRigElementKey>& Keys)
+		{
+			TArray<FString> Parts;
+			for (const FRigElementKey& Key : Keys)
+			{
+				Parts.Add(KeyText(Key.Name, Key.Type));
+			}
+			return TEXT("(") + FString::Join(Parts, TEXT(",")) + TEXT(")");
+		}
+
+		URigVMNode* ForEach(const TArray<FRigElementKey>& Keys, const FVector2D& Position)
+		{
+			return Then(Array(ERigVMOpCode::ArrayIterator, FRigElementKey::StaticStruct(), TEXT("FRigElementKey"), Position, KeysText(Keys)), TEXT("ExecuteContext"));
+		}
+
+		/** Element Index of an array in step with a For Each node. */
+		URigVMNode* Beside(const URigVMNode* Loop, UScriptStruct* Struct, const TCHAR* CPPType, const FVector2D& Position, const FString& Values)
+		{
+			URigVMNode* Node = Array(ERigVMOpCode::ArrayGetAtIndex, Struct, CPPType, Position, Values);
+			Link(Loop, TEXT("Index"), Node, TEXT("Index"));
+			return Node;
+		}
+
+		void EndLoop(const URigVMNode* Loop)
+		{
+			LastNode = Loop ? Loop->GetName() : FString();
+			LastPin = TEXT("Completed");
+		}
+
+		URigVMNode* Get(const FRigElementKey& Key, const FVector2D& Position, const FString& Title = FString())
+		{
+			URigVMNode* Node = Add(FRigUnit_GetTransform::StaticStruct(), Position, Title.IsEmpty() ? Key.Name.ToString() : Title);
+			Set(Node, TEXT("Item"), KeyText(Key.Name, Key.Type));
+			Set(Node, TEXT("Space"), TEXT("GlobalSpace"));
+			return Node;
+		}
+
+		/** Where Item is when it keeps the place on Target it has in the initial pose. */
+		URigVMNode* Project(const FRigElementKey& Item, const FRigElementKey& Target, const FVector2D& Position)
+		{
+			URigVMNode* Node = Add(FRigUnit_ProjectTransformToNewParent::StaticStruct(), Position, Item.Name.ToString() + TEXT(" on ") + Target.Name.ToString());
+			Set(Node, TEXT("Child"), KeyText(Item.Name, Item.Type));
+			Set(Node, TEXT("OldParent"), KeyText(Target.Name, Target.Type));
+			Set(Node, TEXT("NewParent"), KeyText(Target.Name, Target.Type));
+			return Node;
+		}
+
+		/** Each item, in order, keeps its initial place on its target. */
+		void Follow(const FString& Comment, const TArray<FFollow>& Pairs)
+		{
+			if (Pairs.IsEmpty())
+			{
+				return;
+			}
+			TArray<FRigElementKey> Items;
+			TArray<FRigElementKey> Targets;
+			for (const FFollow& Pair : Pairs)
+			{
+				Items.Add(Pair.Item);
+				Targets.Add(Pair.Target);
+			}
+			Block(Comment, 1250.0, 560.0);
+			URigVMNode* Loop = ForEach(Items, At(0.0, 0.0));
+			URigVMNode* Target = Beside(Loop, FRigElementKey::StaticStruct(), TEXT("FRigElementKey"), At(300.0, 250.0), KeysText(Targets));
+			URigVMNode* Place = Add(FRigUnit_ProjectTransformToNewParent::StaticStruct(), At(560.0, 180.0));
+			Link(Loop, TEXT("Element"), Place, TEXT("Child"));
+			Link(Target, TEXT("Element"), Place, TEXT("OldParent"));
+			Link(Target, TEXT("Element"), Place, TEXT("NewParent"));
+			URigVMNode* SetNode = Add(FRigUnit_SetTransform::StaticStruct(), At(900.0, 0.0));
+			Link(Loop, TEXT("Element"), SetNode, TEXT("Item"));
+			Link(Place, TEXT("Transform"), SetNode, TEXT("Value"));
+			Then(SetNode);
+			EndLoop(Loop);
+			Cursor.X += 1350.0;
+		}
+
+		URigVMNode* Op(UScriptStruct* Struct, const FVector2D& Position, const URigVMNode* NodeA, const FString& PinA, const URigVMNode* NodeB, const FString& PinB)
+		{
+			URigVMNode* Node = Add(Struct, Position);
+			Link(NodeA, PinA, Node, TEXT("A"));
+			Link(NodeB, PinB, Node, TEXT("B"));
+			return Node;
+		}
+
+		URigVMNode* Sub(const FVector2D& Position, const URigVMNode* NodeA, const FString& PinA, const URigVMNode* NodeB, const FString& PinB)
+		{
+			return Op(FRigVMFunction_MathVectorSub::StaticStruct(), Position, NodeA, PinA, NodeB, PinB);
+		}
+
+		URigVMNode* Plus(const FVector2D& Position, const URigVMNode* NodeA, const FString& PinA, const URigVMNode* NodeB, const FString& PinB)
+		{
+			return Op(FRigVMFunction_MathVectorAdd::StaticStruct(), Position, NodeA, PinA, NodeB, PinB);
+		}
+
+		URigVMNode* Scaled(const FVector2D& Position, const URigVMNode* Node, const FString& Pin, double Factor)
+		{
+			URigVMNode* Result = Add(FRigVMFunction_MathVectorScale::StaticStruct(), Position);
+			Link(Node, Pin, Result, TEXT("Value"));
+			Set(Result, TEXT("Factor"), FString::Printf(TEXT("%.9g"), Factor));
+			return Result;
+		}
+
+		URigVMNode* ScaledBy(const FVector2D& Position, const URigVMNode* Node, const FString& Pin, const URigVMNode* Factor, const FString& FactorPin)
+		{
+			URigVMNode* Result = Add(FRigVMFunction_MathVectorScale::StaticStruct(), Position);
+			Link(Node, Pin, Result, TEXT("Value"));
+			Link(Factor, FactorPin, Result, TEXT("Factor"));
+			return Result;
+		}
+
+		/** A float operation with one pin linked and the other one a number. */
+		URigVMNode* OpNumber(UScriptStruct* Struct, const FVector2D& Position, const TCHAR* LinkedPin, const URigVMNode* Node, const FString& Pin, const TCHAR* NumberPin, double Number)
+		{
+			URigVMNode* Result = Add(Struct, Position);
+			Link(Node, Pin, Result, LinkedPin);
+			Set(Result, NumberPin, FString::Printf(TEXT("%.9g"), Number));
+			return Result;
+		}
+
+		/** A bool channel's value, and the same as 0 or 1. */
+		URigVMNode* Switch(FName Channel, const FVector2D& Position)
+		{
+			URigVMNode* Node = Add(FRigUnit_GetControlBool::StaticStruct(), Position, Channel.ToString());
+			Set(Node, TEXT("Control"), Channel.ToString());
+			return Node;
+		}
+
+		URigVMNode* SwitchWeight(FName Channel, const FVector2D& Position)
+		{
+			URigVMNode* Node = Add(FRigVMFunction_MathBoolToFloat::StaticStruct(), Position + FVector2D(220.0, 0.0));
+			Link(Switch(Channel, Position), TEXT("BoolValue"), Node, TEXT("Value"));
+			return Node;
+		}
+
+		URigVMNode* Slerp(const FVector2D& Position, const URigVMNode* NodeA, const FString& PinA, const URigVMNode* NodeB, const FString& PinB)
+		{
+			return Op(FRigVMFunction_MathQuaternionSlerp::StaticStruct(), Position, NodeA, PinA, NodeB, PinB);
+		}
+
+		URigVMNode* SetRotationOf(const FRigElementKey& Item, const FVector2D& Position, const URigVMNode* Value, const FString& Pin, const URigVMNode* Weight, const FString& WeightPin)
+		{
+			return SetPart(FRigUnit_SetRotation::StaticStruct(), Item, Position, Value, Pin, Weight, WeightPin);
+		}
+
+		URigVMNode* SetLocationOf(const FRigElementKey& Item, const FVector2D& Position, const URigVMNode* Value, const FString& Pin, const URigVMNode* Weight, const FString& WeightPin)
+		{
+			return SetPart(FRigUnit_SetTranslation::StaticStruct(), Item, Position, Value, Pin, Weight, WeightPin);
+		}
+
+		URigVMNode* SetTransformOf(const FRigElementKey& Item, const FVector2D& Position, const URigVMNode* Value, const FString& Pin, const URigVMNode* Weight = nullptr, const FString& WeightPin = FString())
+		{
+			return SetPart(FRigUnit_SetTransform::StaticStruct(), Item, Position, Value, Pin, Weight, WeightPin);
+		}
+
+		URigVMNode* SetPart(UScriptStruct* Struct, const FRigElementKey& Item, const FVector2D& Position, const URigVMNode* Value, const FString& Pin, const URigVMNode* Weight, const FString& WeightPin)
+		{
+			URigVMNode* Node = Add(Struct, Position, TEXT("Set ") + Item.Name.ToString());
+			Set(Node, TEXT("Item"), KeyText(Item.Name, Item.Type));
+			Set(Node, TEXT("Space"), TEXT("GlobalSpace"));
+			if (Value)
+			{
+				Link(Value, Pin, Node, TEXT("Value"));
+			}
+			if (Weight)
+			{
+				Link(Weight, WeightPin, Node, TEXT("Weight"));
+			}
+			return Then(Node);
+		}
+
+		/**
+		 * Places a null that takes its location from one element and its rotation from another. With a Local switch, Other is the rotation
+		 * source for the switch's other position.
+		 */
+		void MixedSpace(const FRigElementKey& Space, const FRigElementKey& LocationFrom, const FRigElementKey& RotationFrom, FName LocalSwitch = NAME_None, const FRigElementKey& LocalAnchor = FRigElementKey())
+		{
+			Block(Space.Name.ToString(), 1300.0, 700.0);
+			URigVMNode* Location = Project(Space, LocationFrom, At(0.0, 100.0));
+			URigVMNode* RotationNode = Project(Space, RotationFrom, At(0.0, 300.0));
+			FString RotationPin = TEXT("Transform.Rotation");
+			if (!LocalSwitch.IsNone())
+			{
+				URigVMNode* Local = Get(LocalAnchor, At(300.0, 420.0));
+				URigVMNode* Mix = Slerp(At(620.0, 300.0), RotationNode, RotationPin, Local, TEXT("Transform.Rotation"));
+				Link(SwitchWeight(LocalSwitch, At(300.0, 550.0)), TEXT("Result"), Mix, TEXT("T"));
+				RotationNode = Mix;
+				RotationPin = TEXT("Result");
+			}
+			URigVMNode* Node = SetTransformOf(Space, At(900.0, 0.0), nullptr, FString());
+			Link(Location, TEXT("Transform.Translation"), Node, TEXT("Value.Translation"));
+			Link(Location, TEXT("Transform.Scale3D"), Node, TEXT("Value.Scale3D"));
+			Link(RotationNode, RotationPin, Node, TEXT("Value.Rotation"));
+			Cursor.X += 1400.0;
+		}
+
+		struct FHandle
+		{
+			URigVMNode* Moved = nullptr;             // how far the handle is from where the FK pose has it (pin Result)
+			TFunction<double(double)> Influence;     // of a joint at 0..1 along the chain
+		};
+
+		/**
+		 * The spine's and the neck's IK: the chain the FK controls posed is bent like a curve by its handles. Each joint moves by the
+		 * handles' moves, weighted by where it is along the chain; without Stretch the segments keep their length. Handles that were not
+		 * moved change nothing, so an animation underneath comes through exactly.
+		 */
+		void Curve(const FString& Name, const TArray<FRigElementKey>& Chain, const TArray<double>& Along, const TArray<FHandle>& Handles, const URigVMNode* StartMoved,
+			const URigVMNode* EndTurn, FName StretchSwitch, const URigVMNode* Weight)
+		{
+			const FString Result = TEXT("Result");
+			const double Top = 900.0;
+			// All joints are read by one node, before the first one is set.
+			URigVMNode* Joints = Add(FRigUnit_GetTransformItemArray::StaticStruct(), At(0.0, Top), Name + TEXT(" joints"));
+			Set(Joints, TEXT("Items"), KeysText(Chain));
+			Set(Joints, TEXT("Space"), TEXT("GlobalSpace"));
+			URigVMNode* Stretch = SwitchWeight(StretchSwitch, At(0.0, Top + 200.0));
+
+			TArray<URigVMNode*> Joint;
+			for (int32 Index = 0; Index < Chain.Num(); ++Index)
+			{
+				URigVMNode* Node = Array(ERigVMOpCode::ArrayGetAtIndex, TBaseStructure<FTransform>::Get(), TEXT("FTransform"), At(300.0, Top + Index * 150.0), FString());
+				Link(Joints, TEXT("Transforms"), Node, TEXT("Array"));
+				Set(Node, TEXT("Index"), FString::FromInt(Index));
+				Joint.Add(Node);
+			}
+			const FString JointLocation = TEXT("Element.Translation");
+			const FString JointRotation = TEXT("Element.Rotation");
+
+			struct FPin { URigVMNode* Node; FString Pin; };
+			TArray<FPin> Final = { { Joint[0], JointLocation } };
+			FPin Unstretched = Final[0];
+			for (int32 Index = 1; Index < Chain.Num(); ++Index)
+			{
+				const double X = 600.0 + (Index - 1) * 1500.0;
+				FPin Wanted = { Joint[Index], JointLocation };
+				int32 Row = 0;
+				for (const FHandle& Handle : Handles)
+				{
+					const double Influence = Handle.Influence(Along[Index]);
+					if (FMath::Abs(Influence) > 1e-6)
+					{
+						URigVMNode* Part = Scaled(At(X + Row * 120.0, Top + 500.0 + Row * 120.0), Handle.Moved, Result, Influence);
+						Wanted = { Plus(At(X + 200.0 + Row * 120.0, Top + 400.0 + Row * 120.0), Wanted.Node, Wanted.Pin, Part, Result), Result };
+						++Row;
+					}
+				}
+				FPin Previous = { Joint[Index - 1], JointLocation };
+				if (Index == 1 && StartMoved)
+				{
+					Previous = { Sub(At(X, Top), Joint[0], JointLocation, StartMoved, Result), Result };
+				}
+				URigVMNode* SegmentLength = Op(FRigVMFunction_MathVectorDistance::StaticStruct(), At(X + 200.0, Top), Joint[Index], JointLocation, Previous.Node, Previous.Pin);
+				URigVMNode* Towards = Sub(At(X + 800.0, Top + 200.0), Wanted.Node, Wanted.Pin, Unstretched.Node, Unstretched.Pin);
+				URigVMNode* Unit = Add(FRigVMFunction_MathVectorUnit::StaticStruct(), At(X + 950.0, Top + 200.0));
+				Link(Towards, Result, Unit, TEXT("Value"));
+				URigVMNode* Segment = ScaledBy(At(X + 1100.0, Top + 200.0), Unit, Result, SegmentLength, Result);
+				Unstretched = { Plus(At(X + 1250.0, Top + 200.0), Unstretched.Node, Unstretched.Pin, Segment, Result), Result };
+				URigVMNode* Mix = Add(FRigVMFunction_MathVectorLerp::StaticStruct(), At(X + 1400.0, Top + 350.0));
+				Link(Unstretched.Node, Unstretched.Pin, Mix, TEXT("A"));
+				Link(Wanted.Node, Wanted.Pin, Mix, TEXT("B"));
+				Link(Stretch, Result, Mix, TEXT("T"));
+				Final.Add({ Mix, Result });
+			}
+
+			for (int32 Index = 0; Index < Chain.Num(); ++Index)
+			{
+				const double X = 600.0 + Index * 1500.0;
+				FPin Turned = { Joint[Index], JointRotation };
+				const bool bLast = Index == Chain.Num() - 1;
+				URigVMNode* Twist = nullptr;
+				if (Index > 0)
+				{
+					Twist = Add(FRigVMFunction_MathQuaternionSlerp::StaticStruct(), At(X, 250.0));
+					Link(EndTurn, Result, Twist, TEXT("B"));
+					Set(Twist, TEXT("T"), FString::Printf(TEXT("%.9g"), bLast ? 1.0 : Along[Index]));
+					Turned = { Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), At(X + 200.0, 250.0), Twist, Result, Turned.Node, Turned.Pin), Result };
+				}
+				if (!bLast)
+				{
+					FPin SegmentNow = { Sub(At(X, 450.0), Joint[Index + 1], JointLocation, Joint[Index], JointLocation), Result };
+					if (Twist)
+					{
+						URigVMNode* Rotated = Add(FRigVMFunction_MathQuaternionRotateVector::StaticStruct(), At(X + 200.0, 450.0));
+						Link(Twist, Result, Rotated, TEXT("Transform"));
+						Link(SegmentNow.Node, SegmentNow.Pin, Rotated, TEXT("Vector"));
+						SegmentNow = { Rotated, Result };
+					}
+					URigVMNode* SegmentWanted = Sub(At(X + 200.0, 620.0), Final[Index + 1].Node, Final[Index + 1].Pin, Final[Index].Node, Final[Index].Pin);
+					URigVMNode* Swing = Op(FRigVMFunction_MathQuaternionFromTwoVectors::StaticStruct(), At(X + 420.0, 450.0), SegmentNow.Node, SegmentNow.Pin, SegmentWanted, Result);
+					Turned = { Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), At(X + 620.0, 250.0), Swing, Result, Turned.Node, Turned.Pin), Result };
+				}
+				if (Index > 0)
+				{
+					SetLocationOf(Chain[Index], At(X + 850.0, 0.0), Final[Index].Node, Final[Index].Pin, Weight, Result);
+				}
+				SetRotationOf(Chain[Index], At(X + 1150.0, 0.0), Turned.Node, Turned.Pin, Weight, Result);
+			}
+			Block(Name, 700.0 + Chain.Num() * 1500.0, Top + 1200.0);
+			Cursor.X += 900.0 + Chain.Num() * 1500.0;
+		}
+
+		/** Shows or hides controls by a bool pin. */
+		void Show(const TArray<FRigElementKey>& Controls, const URigVMNode* Visible, const FString& Pin)
+		{
+			if (Controls.IsEmpty())
+			{
+				return;
+			}
+			URigVMNode* Loop = ForEach(Controls, At(0.0, 0.0));
+			URigVMNode* Node = Add(FRigUnit_SetControlVisibility::StaticStruct(), At(300.0, 0.0));
+			Link(Loop, TEXT("Element"), Node, TEXT("Item"));
+			Link(Visible, Pin, Node, TEXT("bVisible"));
+			Then(Node);
+			EndLoop(Loop);
+			Cursor.X += 650.0;
+		}
+	};
+
+	/** The controls, nulls and channels of one arm or leg. */
+	struct FLimbRig
+	{
+		FLimb Limb;
+		FRigElementKey Space;  // above the FK controls
+		FRigElementKey Anchor; // arms: the space's rotation when the arm goes with the shoulder ("local")
+		TArray<FRigElementKey> FKControls;
+		TArray<FRigElementKey> IKControls;
+		FRigElementKey IKControl;
+		FRigElementKey Effector; // what the hand or foot is put on
+		FRigElementKey Pole;
+		FName Switch;
+		FName Local;
+		FName Stretch;
+		FName Softness;
+		// Legs with a ball bone: the pivots of the foot.
+		FRigElementKey HeelControl, Heel, TipControl, Tip, BallIKControl, BallPivot, BallPivotControl, RollSpace, RollControl;
+		FName RollBlend;
+	};
+
+	/**
+	 * foot_roll_ctrl's Z rotation rolls a planted foot: one way back over the heel, the other way up over the ball (the first 40 degrees,
+	 * times Blend) and then over the tip of the toes. heel, tip and foot_bk1 controls turn the foot about the same points by hand.
+	 */
+	void AddFootRoll(FSolve& Graph, const FLimbRig& Parts)
+	{
+		if (!Parts.RollControl.IsValid())
+		{
+			return;
+		}
+		const FString Result = TEXT("Result");
+		Graph.Block(Parts.RollControl.Name.ToString(), 3150.0, 1000.0);
+		URigVMNode* GetRoll = Graph.Get(Parts.RollControl, Graph.At(0.0, 250.0));
+		Graph.Set(GetRoll, TEXT("Space"), TEXT("LocalSpace"));
+		URigVMNode* Euler = Graph.Add(FRigVMFunction_MathQuaternionToEuler::StaticStruct(), Graph.At(300.0, 250.0));
+		Graph.Link(GetRoll, TEXT("Transform.Rotation"), Euler, TEXT("Value"));
+		URigVMNode* Blend = Graph.Add(FRigUnit_GetControlFloat::StaticStruct(), Graph.At(0.0, 600.0), Parts.RollBlend.ToString());
+		Graph.Set(Blend, TEXT("Control"), Parts.RollBlend.ToString());
+		URigVMNode* MinusBallLimit = Graph.OpNumber(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(300.0, 600.0), TEXT("A"), Blend, TEXT("FloatValue"), TEXT("B"), -40.0);
+
+		const auto Clamp = [&Graph, &Result](double X, double Y, const URigVMNode* Node, const TCHAR* Pin, double Minimum, double Maximum)
+		{
+			URigVMNode* Clamped = Graph.OpNumber(FRigVMFunction_MathFloatClamp::StaticStruct(), Graph.At(X, Y), TEXT("Value"), Node, Pin, TEXT("Minimum"), Minimum);
+			Graph.Set(Clamped, TEXT("Maximum"), FString::Printf(TEXT("%.9g"), Maximum));
+			return Clamped;
+		};
+		URigVMNode* HeelAngle = Clamp(600.0, 200.0, Euler, TEXT("Result.Z"), 0.0, 180.0);
+		URigVMNode* BallAngle = Clamp(600.0, 600.0, Euler, TEXT("Result.Z"), -40.0, 0.0);
+		Graph.Link(MinusBallLimit, Result, BallAngle, TEXT("Minimum"));
+		URigVMNode* Rest = Graph.Op(FRigVMFunction_MathFloatSub::StaticStruct(), Graph.At(600.0, 400.0), Euler, TEXT("Result.Z"), MinusBallLimit, Result);
+		URigVMNode* TipAngle = Clamp(800.0, 400.0, Rest, TEXT("Result"), -180.0, 0.0);
+
+		// Each pivot null is its place turned about its own Z.
+		const auto Turn = [&Graph, &Result](const FRigElementKey& Null, URigVMNode* Angle, URigVMNode* Place, double X)
+		{
+			URigVMNode* Quat = Graph.Add(FRigVMFunction_MathQuaternionFromEuler::StaticStruct(), Graph.At(X, 200.0));
+			Graph.Link(Angle, Result, Quat, TEXT("Euler.Z"));
+			URigVMNode* Turned = Graph.Add(FRigVMFunction_MathTransformMul::StaticStruct(), Graph.At(X + 200.0, 200.0));
+			Graph.Link(Quat, Result, Turned, TEXT("A.Rotation"));
+			Graph.Link(Place, TEXT("Transform"), Turned, TEXT("B"));
+			Graph.SetTransformOf(Null, Graph.At(X + 420.0, 0.0), Turned, Result);
+		};
+		Turn(Parts.Heel, HeelAngle, Graph.Get(Parts.HeelControl, Graph.At(1000.0, 600.0)), 1000.0);
+		Turn(Parts.Tip, TipAngle, Graph.Get(Parts.TipControl, Graph.At(1700.0, 600.0)), 1700.0);
+		Turn(Parts.BallPivot, BallAngle, Graph.Project(Parts.BallPivot, Parts.Tip, Graph.At(2400.0, 600.0)), 2400.0);
+		Graph.Cursor.X += 3250.0;
+
+		// The roll control stays on the ankle but does not turn with the roll it makes.
+		Graph.MixedSpace(Parts.RollSpace, Parts.BallPivotControl, Parts.IKControl);
+	}
+
+	/**
+	 * An arm's or leg's IK, on the pose the FK pass made (the animation underneath plus the FK keys). The two-bone solver finds where the
+	 * elbow or knee goes for the target and pole; the upper bone then turns by the smallest rotation that takes the elbow there, the lower
+	 * bone by the smallest one that takes the hand or foot to the target, and the hand or foot takes the target's rotation. With no IK
+	 * keys the elbow's place is where it already is, nothing turns, and the animation comes through exactly, whatever the joint does.
+	 */
+	void AddLimbIK(FSolve& Graph, const FLimbRig& Parts, const TArray<FBone>& Bones)
+	{
+		const FLimb& Limb = Parts.Limb;
+		const FString Result = TEXT("Result");
+		const FString Location = TEXT("Transform.Translation");
+		const FString Rotation = TEXT("Transform.Rotation");
+		const auto BoneKey = [&Bones](int32 Index) { return FRigElementKey(Bones[Index].Name, ERigElementType::Bone); };
+		const FRigElementKey KeyA = BoneKey(Limb.A);
+		const FRigElementKey KeyB = BoneKey(Limb.B);
+		const FRigElementKey KeyC = BoneKey(Limb.C);
+		const double RestA = (Bones[Limb.B].Global.GetLocation() - Bones[Limb.A].Global.GetLocation()).Size();
+		const double RestB = (Bones[Limb.C].Global.GetLocation() - Bones[Limb.B].Global.GetLocation()).Size();
+		const double PoleDistance = (RestA + RestB) * 0.5;
+
+		Graph.Block(FString::Printf(TEXT("IK: %s, %s, %s"), *KeyA.Name.ToString(), *KeyB.Name.ToString(), *KeyC.Name.ToString()), 5650.0, 2000.0);
+		URigVMNode* Weight = Graph.SwitchWeight(Parts.Switch, Graph.At(0.0, 0.0));
+		URigVMNode* Stretch = Graph.SwitchWeight(Parts.Stretch, Graph.At(0.0, 120.0));
+		URigVMNode* StretchWeight = Graph.Op(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(500.0, 60.0), Weight, Result, Stretch, Result);
+		URigVMNode* A = Graph.Get(KeyA, Graph.At(0.0, 300.0));
+		URigVMNode* B = Graph.Get(KeyB, Graph.At(0.0, 450.0));
+		URigVMNode* C = Graph.Get(KeyC, Graph.At(0.0, 600.0));
+		URigVMNode* Target = Graph.Project(KeyC, Parts.Effector, Graph.At(0.0, 750.0));
+
+		// The pole. The solver needs one exactly in the plane the limb makes now, on the side it bends to: out from the elbow or knee along
+		//   Bend   = (B - A) minus its part along C - A,
+		// and for a limb so straight that it has no clear plane, along the bend direction of the reference pose, stored in the elbow or
+		// knee bone's space and brought into the plane (normal N = (B - A) x (C - A)). To that comes how far the pole control was moved
+		// from its place on the elbow or knee.
+		const double Y = 1000.0;
+		URigVMNode* AB = Graph.Sub(Graph.At(300.0, Y), B, Location, A, Location);
+		URigVMNode* AC = Graph.Sub(Graph.At(300.0, Y + 150.0), C, Location, A, Location);
+		URigVMNode* ACUnit = Graph.Add(FRigVMFunction_MathVectorUnit::StaticStruct(), Graph.At(500.0, Y + 150.0));
+		Graph.Link(AC, Result, ACUnit, TEXT("Value"));
+		URigVMNode* Along = Graph.Op(FRigVMFunction_MathVectorDot::StaticStruct(), Graph.At(700.0, Y), AB, Result, ACUnit, Result);
+		URigVMNode* Bend = Graph.Sub(Graph.At(1100.0, Y), AB, Result, Graph.ScaledBy(Graph.At(900.0, Y + 100.0), ACUnit, Result, Along, Result), Result);
+		URigVMNode* Normal = Graph.Op(FRigVMFunction_MathVectorCross::StaticStruct(), Graph.At(500.0, Y + 300.0), AB, Result, AC, Result);
+		URigVMNode* Stored = Graph.Add(FRigVMFunction_MathQuaternionRotateVector::StaticStruct(), Graph.At(300.0, Y + 450.0));
+		Graph.Link(B, Rotation, Stored, TEXT("Transform"));
+		Graph.Set(Stored, TEXT("Vector"), VectorText(Bones[Limb.B].Global.GetRotation().UnrotateVector(Limb.PoleDirection)));
+		URigVMNode* OffPlane = Graph.Op(FRigVMFunction_MathVectorDot::StaticStruct(), Graph.At(700.0, Y + 450.0), Stored, Result, Normal, Result);
+		URigVMNode* NormalSquared = Graph.Op(FRigVMFunction_MathVectorDot::StaticStruct(), Graph.At(700.0, Y + 300.0), Normal, Result, Normal, Result);
+		URigVMNode* Safe = Graph.OpNumber(FRigVMFunction_MathFloatMax::StaticStruct(), Graph.At(900.0, Y + 300.0), TEXT("A"), NormalSquared, Result, TEXT("B"), 0.0001);
+		URigVMNode* Ratio = Graph.Op(FRigVMFunction_MathFloatDiv::StaticStruct(), Graph.At(1100.0, Y + 400.0), OffPlane, Result, Safe, Result);
+		URigVMNode* InPlane = Graph.Sub(Graph.At(1500.0, Y + 400.0), Stored, Result, Graph.ScaledBy(Graph.At(1300.0, Y + 350.0), Normal, Result, Ratio, Result), Result);
+		URigVMNode* Direction = Graph.Plus(Graph.At(1900.0, Y + 100.0), Bend, Result, Graph.Scaled(Graph.At(1700.0, Y + 300.0), InPlane, Result, RestA * 0.05), Result);
+		URigVMNode* DirectionUnit = Graph.Add(FRigVMFunction_MathVectorUnit::StaticStruct(), Graph.At(2100.0, Y + 100.0));
+		Graph.Link(Direction, Result, DirectionUnit, TEXT("Value"));
+		URigVMNode* PoleNow = Graph.Plus(Graph.At(2500.0, Y + 100.0), B, Location, Graph.Scaled(Graph.At(2300.0, Y + 100.0), DirectionUnit, Result, PoleDistance), Result);
+		URigVMNode* PoleMoved = Graph.Sub(Graph.At(2300.0, Y + 500.0), Graph.Get(Parts.Pole, Graph.At(1900.0, Y + 500.0)), Location, Graph.Project(Parts.Pole, KeyB, Graph.At(1900.0, Y + 650.0)), Location);
+		URigVMNode* Pole = Graph.Plus(Graph.At(2700.0, Y + 200.0), PoleNow, Result, PoleMoved, Result);
+
+		// Softness eases the limb out before it is straight: past Limit = Length - Zone, the last part of the way is closed ever more slowly.
+		//   Reach = min(Distance, Limit) + Zone * (1 - exp(-max(Distance - Limit, 0) / Zone)), with Zone = 2% of the limb * Softness
+		// Stretch then makes the bones longer by Distance / Reach, so the hand or foot gets to the target after all.
+		URigVMNode* LengthA = Graph.Op(FRigVMFunction_MathVectorDistance::StaticStruct(), Graph.At(300.0, 350.0), A, Location, B, Location);
+		URigVMNode* LengthB = Graph.Op(FRigVMFunction_MathVectorDistance::StaticStruct(), Graph.At(300.0, 500.0), B, Location, C, Location);
+		URigVMNode* Length = Graph.Op(FRigVMFunction_MathFloatAdd::StaticStruct(), Graph.At(500.0, 420.0), LengthA, Result, LengthB, Result);
+		URigVMNode* ToTarget = Graph.Sub(Graph.At(300.0, 800.0), Target, Location, A, Location);
+		URigVMNode* Distance = Graph.Op(FRigVMFunction_MathVectorDistance::StaticStruct(), Graph.At(500.0, 700.0), Target, Location, A, Location);
+		URigVMNode* Softness = Graph.Add(FRigUnit_GetControlFloat::StaticStruct(), Graph.At(500.0, 250.0), Parts.Softness.ToString());
+		Graph.Set(Softness, TEXT("Control"), Parts.Softness.ToString());
+		URigVMNode* ZoneRatio = Graph.OpNumber(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(750.0, 250.0), TEXT("A"), Softness, TEXT("FloatValue"), TEXT("B"), 0.02);
+		URigVMNode* Zone = Graph.Op(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(900.0, 300.0), ZoneRatio, Result, Length, Result);
+		URigVMNode* SafeZone = Graph.OpNumber(FRigVMFunction_MathFloatMax::StaticStruct(), Graph.At(1050.0, 400.0), TEXT("A"), Zone, Result, TEXT("B"), 0.0001);
+		URigVMNode* Limit = Graph.Op(FRigVMFunction_MathFloatSub::StaticStruct(), Graph.At(1050.0, 550.0), Length, Result, Zone, Result);
+		URigVMNode* Past = Graph.Op(FRigVMFunction_MathFloatSub::StaticStruct(), Graph.At(1200.0, 700.0), Limit, Result, Distance, Result);
+		URigVMNode* PastLimit = Graph.OpNumber(FRigVMFunction_MathFloatMin::StaticStruct(), Graph.At(1350.0, 700.0), TEXT("A"), Past, Result, TEXT("B"), 0.0);
+		URigVMNode* Power = Graph.Op(FRigVMFunction_MathFloatDiv::StaticStruct(), Graph.At(1500.0, 600.0), PastLimit, Result, SafeZone, Result);
+		URigVMNode* Exponential = Graph.Add(FRigVMFunction_MathFloatExponential::StaticStruct(), Graph.At(1650.0, 600.0));
+		Graph.Link(Power, Result, Exponential, TEXT("Value"));
+		URigVMNode* Eased = Graph.OpNumber(FRigVMFunction_MathFloatSub::StaticStruct(), Graph.At(1800.0, 600.0), TEXT("B"), Exponential, Result, TEXT("A"), 1.0);
+		URigVMNode* InZone = Graph.Op(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(1950.0, 500.0), Eased, Result, Zone, Result);
+		URigVMNode* ToLimit = Graph.Op(FRigVMFunction_MathFloatMin::StaticStruct(), Graph.At(1950.0, 650.0), Distance, Result, Limit, Result);
+		URigVMNode* Reach = Graph.Op(FRigVMFunction_MathFloatAdd::StaticStruct(), Graph.At(2100.0, 550.0), ToLimit, Result, InZone, Result);
+		URigVMNode* SafeReach = Graph.OpNumber(FRigVMFunction_MathFloatMax::StaticStruct(), Graph.At(2250.0, 450.0), TEXT("A"), Reach, Result, TEXT("B"), 0.0001);
+		URigVMNode* SafeDistance = Graph.OpNumber(FRigVMFunction_MathFloatMax::StaticStruct(), Graph.At(2250.0, 700.0), TEXT("A"), Distance, Result, TEXT("B"), 0.0001);
+
+		const auto Lerp = [&Graph, &Result](UScriptStruct* Struct, double X, double AtY, const URigVMNode* From, const FString& FromPin, const URigVMNode* To, const FString& ToPin, const URigVMNode* T)
+		{
+			URigVMNode* Node = Graph.Op(Struct, Graph.At(X, AtY), From, FromPin, To, ToPin);
+			Graph.Link(T, Result, Node, TEXT("T"));
+			return Node;
+		};
+		// Softness 0 leaves the target as it is, to the last digit (a straight limb's elbow moves a lot for a tiny difference).
+		URigVMNode* SoftAmount = Graph.OpNumber(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(750.0, 100.0), TEXT("A"), Softness, TEXT("FloatValue"), TEXT("B"), 1000.0);
+		URigVMNode* IsSoft = Graph.OpNumber(FRigVMFunction_MathFloatClamp::StaticStruct(), Graph.At(900.0, 100.0), TEXT("Value"), SoftAmount, Result, TEXT("Maximum"), 1.0);
+		URigVMNode* Shorter = Graph.Op(FRigVMFunction_MathFloatDiv::StaticStruct(), Graph.At(2400.0, 650.0), Reach, Result, SafeDistance, Result);
+		URigVMNode* SoftTarget = Graph.Plus(Graph.At(2700.0, 700.0), A, Location, Graph.ScaledBy(Graph.At(2550.0, 700.0), ToTarget, Result, Shorter, Result), Result);
+		URigVMNode* Unstretched = Lerp(FRigVMFunction_MathVectorLerp::StaticStruct(), 2850.0, 700.0, Target, Location, SoftTarget, Result, IsSoft);
+		URigVMNode* Effector = Lerp(FRigVMFunction_MathVectorLerp::StaticStruct(), 3000.0, 700.0, Unstretched, Result, Target, Location, Stretch);
+		URigVMNode* Longer = Graph.Op(FRigVMFunction_MathFloatDiv::StaticStruct(), Graph.At(2400.0, 400.0), Distance, Result, SafeReach, Result);
+		URigVMNode* Factor = Graph.Add(FRigVMFunction_MathFloatLerp::StaticStruct(), Graph.At(2550.0, 400.0));
+		Graph.Set(Factor, TEXT("A"), TEXT("1.0"));
+		Graph.Link(Longer, Result, Factor, TEXT("B"));
+		Graph.Link(Stretch, Result, Factor, TEXT("T"));
+		URigVMNode* FinalA = Graph.Op(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(2850.0, 350.0), LengthA, Result, Factor, Result);
+		URigVMNode* FinalB = Graph.Op(FRigVMFunction_MathFloatMul::StaticStruct(), Graph.At(2850.0, 500.0), LengthB, Result, Factor, Result);
+
+		URigVMNode* Solve = Graph.Add(FRigUnit_TwoBoneIKSimpleVectors::StaticStruct(), Graph.At(3200.0, 600.0));
+		Graph.Link(A, Location, Solve, TEXT("Root"));
+		Graph.Link(Pole, Result, Solve, TEXT("PoleVector"));
+		Graph.Link(Effector, Result, Solve, TEXT("Effector"));
+		Graph.Link(FinalA, Result, Solve, TEXT("BoneALength"));
+		Graph.Link(FinalB, Result, Solve, TEXT("BoneBLength"));
+
+		// Upper bone: from where the elbow is to where it should be.
+		URigVMNode* ElbowWanted = Graph.Sub(Graph.At(3500.0, 450.0), Solve, TEXT("Elbow"), A, Location);
+		URigVMNode* TurnA = Graph.Op(FRigVMFunction_MathQuaternionFromTwoVectors::StaticStruct(), Graph.At(3650.0, 350.0), AB, Result, ElbowWanted, Result);
+		URigVMNode* RotationA = Graph.Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), Graph.At(3800.0, 250.0), TurnA, Result, A, Rotation);
+		Graph.SetRotationOf(KeyA, Graph.At(3900.0, 0.0), RotationA, Result, Weight, Result);
+		Graph.SetLocationOf(KeyB, Graph.At(4150.0, 0.0), Solve, TEXT("Elbow"), StretchWeight, Result);
+
+		// Lower bone, read again after the upper one turned: from where the hand or foot is to the target.
+		URigVMNode* TurnedB = Graph.Get(KeyB, Graph.At(4150.0, 350.0));
+		URigVMNode* TurnedC = Graph.Get(KeyC, Graph.At(4150.0, 500.0));
+		URigVMNode* EndNow = Graph.Sub(Graph.At(4400.0, 350.0), TurnedC, Location, TurnedB, Location);
+		URigVMNode* EndWanted = Graph.Sub(Graph.At(4400.0, 500.0), Effector, Result, TurnedB, Location);
+		URigVMNode* TurnB = Graph.Op(FRigVMFunction_MathQuaternionFromTwoVectors::StaticStruct(), Graph.At(4550.0, 400.0), EndNow, Result, EndWanted, Result);
+		URigVMNode* RotationB = Graph.Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), Graph.At(4700.0, 300.0), TurnB, Result, TurnedB, Rotation);
+		Graph.SetRotationOf(KeyB, Graph.At(4750.0, 0.0), RotationB, Result, Weight, Result);
+		Graph.SetLocationOf(KeyC, Graph.At(5000.0, 0.0), Effector, Result, StretchWeight, Result);
+		Graph.SetRotationOf(KeyC, Graph.At(5250.0, 0.0), Target, Rotation, Weight, Result);
+		Graph.Cursor.X += 5750.0;
+
+		if (Parts.BallIKControl.IsValid())
+		{
+			const FRigElementKey Ball = BoneKey(Limb.Ball);
+			Graph.Block(Ball.Name.ToString(), 900.0, 500.0);
+			URigVMNode* Place = Graph.Project(Ball, Parts.BallIKControl, Graph.At(0.0, 200.0));
+			Graph.SetRotationOf(Ball, Graph.At(500.0, 0.0), Place, Rotation, Graph.SwitchWeight(Parts.Switch, Graph.At(0.0, 50.0)), Result);
+			Graph.Cursor.X += 1000.0;
+		}
 	}
 }
 
@@ -508,488 +1408,736 @@ UObject* AnimBenchRigBuilder::CreateControlRig(USkeletalMesh& Mesh, const FStrin
 	}
 	Rig->SetPreviewMesh(&Mesh, /*bMarkAsDirty*/ true);
 
-	static const FName CircleShape(TEXT("Circle_Thick"));
-	static const FName BoxShape(TEXT("Box_Thick"));
-	static const FName DiamondShape(TEXT("Diamond_Thick"));
+	const FBody Body = FindBody(Bones, Height);
+	const auto Lower = [&Bones](int32 Index) { return Bones[Index].Name.ToString().ToLower(); };
+	const auto BoneKey = [&Bones](int32 Index) { return FRigElementKey(Bones[Index].Name, ERigElementType::Bone); };
 
-	// The direction a bone points: towards its children, weighted by how much hangs below each (so a pelvis points up its spine, a hand
-	// along its fingers). Its length is the distance to the biggest child; a bone without children is given half its parent's.
-	TArray<FVector> Direction;
-	TArray<double> Length;
-	Direction.SetNumZeroed(NumBones);
-	Length.SetNumZeroed(NumBones);
-	for (int32 Index = 0; Index < NumBones; ++Index)
+	FLayout Layout;
+	Layout.Controller = HierarchyController;
+	Layout.Hierarchy = Hierarchy;
+	// The control sizes are the mannequin's, whose highest bone (the head) is at 162.6 cm; they scale with the character.
 	{
-		const FBone& Bone = Bones[Index];
-		FVector Sum = FVector::ZeroVector;
-		int32 Biggest = INDEX_NONE;
-		for (const int32 Child : Bone.Children)
-		{
-			if (!Bones[Child].bKeep)
-			{
-				continue;
-			}
-			const FVector ToChild = Bones[Child].Global.GetLocation() - Bone.Global.GetLocation();
-			Sum += ToChild.GetSafeNormal() * Bones[Child].SubtreeSize;
-			if (Biggest == INDEX_NONE || Bones[Child].SubtreeSize > Bones[Biggest].SubtreeSize)
-			{
-				Biggest = Child;
-			}
-		}
-		Direction[Index] = Sum.GetSafeNormal();
-		Length[Index] = Biggest != INDEX_NONE ? (Bones[Biggest].Global.GetLocation() - Bone.Global.GetLocation()).Size() : 0.0;
+		const double Reference = Body.Head != INDEX_NONE ? Bones[Body.Head].Global.GetLocation().Z - MinZ : Height;
+		const double Ratio = FMath::Max(Reference, 10.0) / 162.575;
+		Layout.Size = FMath::IsNearlyEqual(Ratio, 1.0, 0.05) ? 1.0 : Ratio;
 	}
-	for (int32 Index = 0; Index < NumBones; ++Index)
+	const double Size = Layout.Size;
+
+	// Everything below is worked out in "body space": the character turned to face +Y, and for the right side also mirrored, so that a
+	// right arm is laid out exactly like a left one. ToWorld puts the result back; right side controls get an X scale of -1 from it, which
+	// is what makes the same key do the mirrored thing on both sides (as on CR_Mannequin_Body).
+	const FTransform Facing(FQuat(FVector::UpVector, FMath::Atan2(-Body.Forward.X, Body.Forward.Y)));
+	const FTransform Mirror(FQuat::Identity, FVector::ZeroVector, FVector(-1.0, 1.0, 1.0));
+	const auto MirrorX = [](const FVector& V, bool bRight) { return bRight ? FVector(-V.X, V.Y, V.Z) : V; };
+	const auto At = [&Bones, &Facing, &MirrorX](int32 Index, bool bRight = false)
 	{
-		if (Length[Index] < UE_KINDA_SMALL_NUMBER)
+		return MirrorX(Facing.GetRotation().UnrotateVector(Bones[Index].Global.GetLocation()), bRight);
+	};
+	const auto ToWorld = [&Facing, &Mirror](const FVector& Location, const FQuat& Rotation, bool bRight = false)
+	{
+		const FTransform Local(Rotation, Location);
+		return (bRight ? Local * Mirror : Local) * Facing;
+	};
+	// A bone's own rotation in body space. The mannequin's right side bones have all three axes the other way round from the mirrored left ones.
+	const auto OwnRotation = [&Bones, &Facing, &MirrorX](int32 Index, bool bRight)
+	{
+		const FQuat Rotation = Facing.GetRotation().Inverse() * Bones[Index].Global.GetRotation();
+		if (!bRight)
 		{
-			const int32 Parent = Bones[Index].Parent;
-			Length[Index] = Parent != INDEX_NONE ? Length[Parent] * 0.5 : Height * 0.1;
-			if (Direction[Index].IsNearlyZero() && Parent != INDEX_NONE)
+			return Rotation;
+		}
+		return MakeRotation(-MirrorX(Rotation.GetAxisX(), true), -MirrorX(Rotation.GetAxisY(), true));
+	};
+	// The rotation the mannequin's bone would have there, from where the bone points and a second direction.
+	const auto MannequinRotation = [](EBoneKind Kind, const FVector& Direction, const FVector& Hint)
+	{
+		switch (Kind)
+		{
+		case EBoneKind::Leg:      return MakeRotation(-Direction, Hint);                                        // X up the leg, Y where the knee points
+		case EBoneKind::Foot:     return MakeRotation(FVector::UpVector, FVector(Direction.X, Direction.Y, 0.0)); // X up, Y to the toes
+		case EBoneKind::Ball:     return MakeRotation(FVector(Direction.X, Direction.Y, 0.0), -FVector::UpVector); // X to the toes, Y down
+		case EBoneKind::Clavicle: return MakeRotation(Direction, FVector::CrossProduct(FVector::UpVector, Direction)); // X to the shoulder, Z up
+		case EBoneKind::Arm:      return MakeRotation(Direction, -Hint);                                        // X down the arm, Y away from where the elbow points
+		case EBoneKind::Thumb:    return MakeRotation(Direction, -Hint);                                        // Hint: the hand's Z
+		default:                  return MakeRotation(Direction, FVector::CrossProduct(Hint, Direction));       // hand, finger: Hint is Z, away from the thumb
+		}
+	};
+
+	// Skeletons whose bones are turned like the mannequin's (UE5, UE4, MetaHuman) get controls lined up with their bones. Others get the
+	// rotations the mannequin's bones would have, so their controls look and turn the same.
+	bool bMannequinAxes = !Body.Limbs.IsEmpty();
+	for (const FLimb& Limb : Body.Limbs)
+	{
+		const bool bRight = Limb.Side == ESide::Right;
+		const FVector Pole = MirrorX(Facing.GetRotation().UnrotateVector(Limb.PoleDirection), bRight);
+		const FQuat Expected = MannequinRotation(Limb.bLeg ? EBoneKind::Leg : EBoneKind::Arm, At(Limb.B, bRight) - At(Limb.A, bRight), Pole);
+		bMannequinAxes &= FMath::RadiansToDegrees(Expected.AngularDistance(OwnRotation(Limb.A, bRight))) < 40.0;
+	}
+	const auto BoneRotation = [bMannequinAxes, &OwnRotation, &MannequinRotation](int32 Index, bool bRight, EBoneKind Kind, const FVector& Direction, const FVector& Hint)
+	{
+		return bMannequinAxes ? OwnRotation(Index, bRight) : MannequinRotation(Kind, Direction, Hint);
+	};
+
+	static const FQuat RingAroundX(0.0, -UE_INV_SQRT_2, 0.0, UE_INV_SQRT_2);
+	static const FQuat RingAroundY(-UE_INV_SQRT_2, 0.0, 0.0, UE_INV_SQRT_2);
+	static const FQuat EighthTurn(0.0, 0.0, 0.38268343, 0.92387953);
+	static const FQuat QuarterTurn(0.0, 0.0, UE_INV_SQRT_2, UE_INV_SQRT_2);
+
+	TArray<FFollow> Backward1;       // Backwards Solve, before the arm and head spaces
+	TArray<FFollow> Backward2;       // ...and after them
+	TArray<FFollow> ForwardBody;     // Forward Solve, in the order they run
+	TArray<FFollow> ForwardSpine;
+	TArray<FFollow> ForwardChest;
+	TArray<FFollow> ForwardLimbs;
+	TArray<FFollow> ForwardExtras;
+	TArray<FRigElementKey> Anchors;  // nulls the Backwards Solve fills in for the Forward Solve
+	TArray<FRigElementKey> AlwaysShown;
+	TArray<bool> bHasRole;
+	bHasRole.Init(false, NumBones);
+
+	const auto Drive = [&](int32 Bone, const FRigElementKey& Control, TArray<FFollow>& Forward, TArray<FFollow>& Backward)
+	{
+		Forward.Add({ BoneKey(Bone), Control });
+		Backward.Add({ Control, BoneKey(Bone) });
+		bHasRole[Bone] = true;
+		++OutReport.NumFKControls;
+	};
+
+	// ---- The top: global_ctrl moves everything, root_ctrl the root bone, body_offset_ctrl the body over the root ----
+	const FRigElementKey GlobalControl = Layout.Control(TEXT("global_ctrl"), FRigElementKey(), ToWorld(FVector::ZeroVector, FQuat::Identity), INDEX_NONE, false,
+		{ TEXT("Hexagon_Thin"), Colors::Yellow, FVector(15.0) });
+	AlwaysShown.Add(GlobalControl);
+	const int32 RootBone = Body.Pelvis != 0 ? 0 : INDEX_NONE;
+	const FTransform RootGlobal = ToWorld(RootBone != INDEX_NONE ? At(RootBone) : FVector::ZeroVector, FQuat::Identity);
+	if (RootBone != INDEX_NONE)
+	{
+		const FRigElementKey RootControl = Layout.Control(TEXT("root_ctrl"), GlobalControl, RootGlobal, RootBone, false,
+			{ TEXT("Arrow_Thin"), Colors::Yellow, FVector(5.0, 5.0, 10.0), FVector::ZeroVector, FQuat(0.0, 0.0, 1.0, 0.0) });
+		Drive(RootBone, RootControl, ForwardBody, Backward1);
+		AlwaysShown.Add(RootControl);
+	}
+	const FRigElementKey OffsetControl = Layout.Control(TEXT("body_offset_ctrl"), GlobalControl, RootGlobal, RootBone, false,
+		{ TEXT("Square_Thick"), Colors::Yellow, FVector(7.5, 7.5, 10.0) });
+	AlwaysShown.Add(OffsetControl);
+	if (RootBone != INDEX_NONE)
+	{
+		Backward1.Add({ OffsetControl, BoneKey(RootBone) });
+	}
+
+	// ---- Body: body_ctrl moves hips and spine, hips_ctrl the pelvis, then the spine ----
+	FRigElementKey BodyControl = OffsetControl;
+	FRigElementKey HipsControl;
+	FRigElementKey ChestParent = OffsetControl;
+	int32 ChestBone = RootBone;
+	const TArray<int32>& Spine = Body.Spine;
+	// The last of five or more spine bones has no control of its own: it goes with the one below it (as on CR_Mannequin_Body).
+	const int32 NumSpineControlled = Spine.Num() >= 5 ? Spine.Num() - 1 : Spine.Num();
+	TArray<int32> SpineBones(Spine.GetData(), NumSpineControlled);
+	TArray<FRigElementKey> SpineControls;
+	struct { FRigElementKey Chest, HipsTangent, ChestTangent, HipsAnchor; FName Switch, Stretch; } SpineIK;
+	if (Body.Pelvis != INDEX_NONE)
+	{
+		const bool bHipsOnSpine = SpineBones.Num() >= 2; // hips_ctrl sits where the spine starts; with fewer bones, on the pelvis
+		const int32 HipsBone = bHipsOnSpine ? SpineBones[0] : Body.Pelvis;
+		const FVector BodyAt = bHipsOnSpine ? (At(SpineBones[0]) + At(SpineBones[1])) * 0.5 : At(Body.Pelvis);
+		BodyControl = Layout.Control(TEXT("body_ctrl"), OffsetControl, ToWorld(BodyAt, FQuat::Identity), HipsBone, false, { TEXT("Octagon_Thin"), Colors::Body, FVector(6.0, 6.0, 7.5) });
+		HipsControl = Layout.Control(TEXT("hips_ctrl"), BodyControl, ToWorld(At(HipsBone), FQuat::Identity), HipsBone, false,
+			{ TEXT("Circle_Thick"), Colors::Hips, FVector(5.0, 5.0, 10.0), FVector(0.0, 0.0, -2.0), EighthTurn });
+		Backward1.Add({ BodyControl, BoneKey(HipsBone) });
+		Drive(Body.Pelvis, HipsControl, ForwardBody, Backward1);
+		AlwaysShown.Append({ BodyControl, HipsControl });
+		ChestParent = HipsControl;
+		ChestBone = Body.Pelvis;
+
+		FRigElementKey Parent = BodyControl;
+		if (bHipsOnSpine)
+		{
+			bHasRole[SpineBones[0]] = true; // aimed from hips_ctrl at the next control (see the Forward Solve)
+		}
+		for (int32 Index = bHipsOnSpine ? 1 : 0; Index < SpineBones.Num(); ++Index)
+		{
+			const int32 Number = bHipsOnSpine ? Index : Index + 1;
+			const FStyle Style = Number == 1 ? FStyle{ TEXT("RoundedSquare_Thick"), Colors::Spine1, FVector(3.5, 3.5, 10.0) }
+				: Number == 2 ? FStyle{ TEXT("RoundedSquare_Thin"), Colors::Spine2, FVector(3.0, 3.0, 10.0) }
+				: FStyle{ TEXT("RoundedSquare_Thick"), Colors::Spine3, FVector(3.0, 3.0, 10.0) };
+			Parent = Layout.Control(FString::Printf(TEXT("spine_%02d_ctrl"), Number), Parent, ToWorld(At(SpineBones[Index]), FQuat::Identity), SpineBones[Index], false, Style);
+			SpineControls.Add(Parent);
+			Drive(SpineBones[Index], Parent, ForwardSpine, Backward1);
+			ChestParent = Parent;
+			ChestBone = SpineBones[Index];
+		}
+
+		if (bHipsOnSpine)
+		{
+			// The spine's IK handles: hips, chest, and a tangent for each, where the handles of a curve through the spine's joints are.
+			const FVector Start = At(SpineBones[0]);
+			const FVector End = At(ChestBone);
+			const auto Along = [&](double Ratio)
 			{
-				Direction[Index] = (Bones[Index].Global.GetLocation() - Bones[Parent].Global.GetLocation()).GetSafeNormal();
-			}
+				const double Place = Ratio * (SpineBones.Num() - 1);
+				const int32 Below = FMath::Min(FMath::FloorToInt32(Place), SpineBones.Num() - 2);
+				return FMath::Lerp(At(SpineBones[Below]), At(SpineBones[Below + 1]), Place - Below);
+			};
+			const FVector Third = Along(1.0 / 3.0);
+			const FVector TwoThirds = Along(2.0 / 3.0);
+			const FVector HipsTangentAt = (Third * 18.0 - TwoThirds * 9.0 - Start * 5.0 + End * 2.0) / 6.0;
+			const FVector ChestTangentAt = (TwoThirds * 18.0 - Third * 9.0 - End * 5.0 + Start * 2.0) / 6.0;
+
+			SpineIK.Switch = Layout.Channel(TEXT("spine_fk_ik_switch"), HipsControl, ERigControlType::Bool, 0.0f, TEXT("spine_fk_ik_switch"));
+			SpineIK.HipsTangent = Layout.Control(TEXT("hips_tan_ctrl"), HipsControl, ToWorld(HipsTangentAt, FQuat::Identity), SpineBones[0], false, { TEXT("Circle_Thick"), Colors::Tangent, FVector(3.5) });
+			SpineIK.Chest = Layout.Control(TEXT("chest_ctrl"), BodyControl, ToWorld(End, FQuat::Identity), ChestBone, false,
+				{ TEXT("Circle_Thick"), Colors::Hips, FVector(4.0, 4.0, 6.0), FVector(0.0, 0.0, 2.0), EighthTurn });
+			SpineIK.ChestTangent = Layout.Control(TEXT("chest_tan_ctrl"), SpineIK.Chest, ToWorld(ChestTangentAt, FQuat::Identity), ChestBone, false, { TEXT("Circle_Thick"), Colors::Tangent, FVector(3.5) });
+			SpineIK.Stretch = Layout.Channel(TEXT("spine_stretch_switch"), SpineIK.Chest, ERigControlType::Bool, 0.0f, TEXT("spine_stretch_switch"));
+			SpineIK.HipsAnchor = Layout.Null(TEXT("hips_anchor"), BodyControl, ToWorld(At(HipsBone), FQuat::Identity), HipsBone);
+			Anchors.Add(SpineIK.HipsAnchor);
+			Backward1.Add({ SpineIK.HipsAnchor, HipsControl });
+			Backward1.Add({ SpineIK.Chest, BoneKey(ChestBone) });
 		}
 	}
 
-	TArray<FName> FKControls;
-	TArray<FName> FKBones;
-	FName RootControl;
-	for (int32 Index = 0; Index < NumBones; ++Index)
+	// chest_space carries the clavicles, the neck and the head wherever FK or IK put the chest.
+	FRigElementKey ChestSpace = ChestParent;
+	if (ChestBone != INDEX_NONE)
+	{
+		ChestSpace = Layout.Null(TEXT("chest_space"), ChestParent, ToWorld(At(ChestBone), OwnRotation(ChestBone, false)), ChestBone);
+		Backward1.Add({ ChestSpace, BoneKey(ChestBone) });
+		ForwardChest.Add({ ChestSpace, BoneKey(ChestBone) });
+	}
+
+	// ---- Neck and head ----
+	struct { FRigElementKey Control, Space, Anchor, IKControl, IKSpace, Mid; FName Local, Switch, Stretch; TArray<FRigElementKey> FKControls; } Head;
+	if (Body.Head != INDEX_NONE && Body.Pelvis != INDEX_NONE)
+	{
+		FRigElementKey Parent = ChestSpace;
+		for (int32 Index = 0; Index < Body.Neck.Num(); ++Index)
+		{
+			Parent = Layout.Control(FString::Printf(TEXT("neck_%02d_ctrl"), Index + 1), Parent, ToWorld(At(Body.Neck[Index]), FQuat::Identity), Body.Neck[Index], false,
+				{ TEXT("Circle_Thick"), Colors::Yellow, FVector(2.0, 2.0, 10.0) });
+			Drive(Body.Neck[Index], Parent, ForwardChest, Backward1);
+			Head.FKControls.Add(Parent);
+		}
+		const FTransform HeadGlobal = ToWorld(At(Body.Head), FQuat::Identity);
+		Head.Space = Layout.Null(TEXT("head_fk_space"), ChestSpace, HeadGlobal, Body.Head);
+		Head.Anchor = Layout.Null(TEXT("head_fk_anchor"), BodyControl, HeadGlobal, Body.Head);
+		Anchors.Add(Head.Anchor);
+		Backward1.Add({ Head.Space, BoneKey(Bones[Body.Head].Parent) });
+		Backward1.Add({ Head.Anchor, Head.Space });
+		Head.Control = Layout.Control(TEXT("head_ctrl"), Head.Space, HeadGlobal, Body.Head, false, { TEXT("Arrow4_Thick"), Colors::Yellow, FVector(3.0, 3.0, 10.0), FVector(0.0, 0.0, 15.0) });
+		Head.Local = Layout.Channel(TEXT("head_local"), Head.Control, ERigControlType::Bool, 1.0f, TEXT("local"));
+		Drive(Body.Head, Head.Control, ForwardLimbs, Backward2);
+		Head.FKControls.Add(Head.Control);
+
+		if (!Body.Neck.IsEmpty())
+		{
+			Head.IKSpace = Layout.Null(TEXT("head_ik_space"), ChestSpace, HeadGlobal, Body.Head);
+			Head.IKControl = Layout.Control(TEXT("head_ik_ctrl"), Head.IKSpace, HeadGlobal, Body.Head, false, { TEXT("Arrow4_Thick"), Colors::HeadIK, FVector(3.0, 3.0, 10.0), FVector(0.0, 0.0, 16.0) });
+			Head.Mid = Layout.Null(TEXT("head_mid"), Head.IKControl, ToWorld((At(Body.Neck[0]) + At(Body.Head)) * 0.5, FQuat::Identity), Body.Head);
+			Head.Stretch = Layout.Channel(TEXT("head_stretch"), Head.IKControl, ERigControlType::Bool, 0.0f, TEXT("Stretch"));
+			Backward2.Add({ Head.IKControl, BoneKey(Body.Head) });
+		}
+	}
+
+	// ---- Arms and legs ----
+	TArray<FRigElementKey> ExtraSpace; // per bone: the null that carries the controls of the bones hanging from it
+	ExtraSpace.SetNum(NumBones);
+	TArray<FVector> HandZ;             // per bone: the hand's Z in body space, for its fingers
+	HandZ.Init(FVector::ZeroVector, NumBones);
+	TArray<FLimbRig> LimbRigs;
+	for (const FLimb& Limb : Body.Limbs)
+	{
+		FLimbRig& Parts = LimbRigs.AddDefaulted_GetRef();
+		Parts.Limb = Limb;
+		const bool bRight = Limb.Side == ESide::Right;
+		const FString Side = FString(Limb.Number > 1 ? FString::FromInt(Limb.Number) : FString()) + (bRight ? TEXT("_r") : TEXT("_l")); // thigh_l, a second one thigh2_l
+		const FLinearColor Color = bRight ? Colors::Right : Colors::Left;
+		const FVector A = At(Limb.A, bRight);
+		const FVector B = At(Limb.B, bRight);
+		const FVector C = At(Limb.C, bRight);
+		const FVector Pole = MirrorX(Facing.GetRotation().UnrotateVector(Limb.PoleDirection), bRight);
+		const EBoneKind Kind = Limb.bLeg ? EBoneKind::Leg : EBoneKind::Arm;
+		const FQuat RotationA = BoneRotation(Limb.A, bRight, Kind, B - A, Pole);
+		const FQuat RotationB = BoneRotation(Limb.B, bRight, Kind, C - B, Pole);
+		const FString Part = Limb.bLeg ? TEXT("leg") : TEXT("arm");
+		const FTransform PoleGlobal = ToWorld(B + (Limb.bLeg ? 1.0 : -1.0) * RotationB.GetAxisY() * (C - A).Size() * 0.5, FQuat::Identity, bRight);
+		const FStyle PoleStyle{ TEXT("Sphere_Solid"), Color, FVector(0.7) };
+		const FRigElementKey Base = BoneKey(Bones[Limb.A].Parent); // the clavicle or chest, the pelvis
+		const FRigElementKey Controls = Layout.Null(Part + Side + TEXT("_controls_space"), OffsetControl, (bRight ? Mirror : FTransform::Identity) * RootGlobal, RootBone);
+
+		FRigElementKey Clavicle;
+		if (Limb.Clavicle != INDEX_NONE)
+		{
+			const FVector ClavicleAt = At(Limb.Clavicle, bRight);
+			Clavicle = Layout.Control(TEXT("clavicle") + Side + TEXT("_ctrl"), ChestSpace, ToWorld(ClavicleAt, BoneRotation(Limb.Clavicle, bRight, EBoneKind::Clavicle, A - ClavicleAt, FVector::UpVector), bRight),
+				Limb.Clavicle, true, { TEXT("Arrow_Solid"), Color, FVector(1.5, 1.2, 10.0), FVector(15.0, 0.0, 11.0), QuarterTurn });
+			Drive(Limb.Clavicle, Clavicle, ForwardChest, Backward1);
+			AlwaysShown.Add(Clavicle);
+		}
+
+		// FK: three controls on the bones, under a space that follows the pelvis (leg), or the shoulder with the body's rotation (arm).
+		const FString Names[3] = { Limb.bLeg ? TEXT("thigh") : TEXT("upperarm"), Limb.bLeg ? TEXT("calf") : TEXT("lowerarm"), Limb.bLeg ? TEXT("foot") : TEXT("hand") };
+		const FLinearColor FKColor = bRight && Limb.bLeg ? Colors::RightBright : Color;
+		const FTransform GlobalA = ToWorld(A, RotationA, bRight);
+		Parts.Space = Layout.Null(Names[0] + Side + TEXT("_fk_ctrl_space"), Controls, GlobalA, Limb.A);
+		if (Limb.bLeg)
+		{
+			Backward1.Add({ Parts.Space, Base });
+			ForwardLimbs.Add({ Parts.Space, Base });
+		}
+
+		const FVector Forward = Limb.Ball != INDEX_NONE ? At(Limb.Ball, bRight) - C : FVector::RightVector;
+		FQuat RotationC;
+		if (Limb.bLeg)
+		{
+			RotationC = BoneRotation(Limb.C, bRight, EBoneKind::Foot, Forward, FVector::UpVector);
+		}
+		else
+		{
+			// A hand points along its fingers; its Z is away from the thumb.
+			FVector Fingers = FVector::ZeroVector;
+			FVector Thumb = FVector::ZeroVector;
+			for (const int32 Child : Bones[Limb.C].Children)
+			{
+				if (Bones[Child].bKeep)
+				{
+					(Lower(Child).Contains(TEXT("thumb")) ? Thumb : Fingers) += At(Child, bRight) - C;
+				}
+			}
+			const FVector HandDirection = Fingers.IsNearlyZero() ? C - B : Fingers;
+			RotationC = BoneRotation(Limb.C, bRight, EBoneKind::Hand, HandDirection, Thumb.IsNearlyZero() ? RotationB.GetAxisZ() : -Thumb);
+			HandZ[Limb.C] = RotationC.GetAxisZ();
+		}
+		const FTransform GlobalC = ToWorld(C, RotationC, bRight);
+		const FTransform HandControl = ToWorld(C, Reaxis(RotationC, FVector::XAxisVector, -FVector::ZAxisVector), bRight);
+		const double Rings[3] = { Limb.bLeg ? 3.5 : 2.5, Limb.bLeg ? 2.5 : 2.0, Limb.bLeg ? 2.0 : 1.6 };
+		const FTransform Globals[3] = { GlobalA, ToWorld(B, RotationB, bRight), Limb.bLeg ? GlobalC : HandControl };
+		const int32 LimbBones[3] = { Limb.A, Limb.B, Limb.C };
+		FRigElementKey Parent = Parts.Space;
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			Parent = Layout.Control(Names[Index] + Side + TEXT("_fk_ctrl"), Parent, Globals[Index], LimbBones[Index], true,
+				{ TEXT("Circle_Thick"), FKColor, FVector(Rings[Index], Rings[Index], 10.0), FVector::ZeroVector, RingAroundX });
+			Drive(LimbBones[Index], Parent, ForwardLimbs, Backward2);
+			Parts.FKControls.Add(Parent);
+		}
+		if (!Limb.bLeg)
+		{
+			Parts.Local = Layout.Channel(Part + Side + TEXT("_fk_local"), Parts.FKControls[0], ERigControlType::Bool, 0.0f, TEXT("local"));
+			Parts.Anchor = Layout.Null(Part + Side + TEXT("_fk_anchor"), Clavicle.IsValid() ? Clavicle : ChestSpace, GlobalA, Limb.A);
+			Anchors.Add(Parts.Anchor);
+		}
+
+		// IK: the hand or foot target and the pole. A foot target is lined up with the world; a hand target with the hand.
+		const TArray<FRigElementKey> Spaces = Limb.bLeg ? TArray<FRigElementKey>{ BodyControl, HipsControl } : TArray<FRigElementKey>{ BodyControl, ChestSpace, Clavicle };
+		if (Limb.bLeg)
+		{
+			Parts.IKControl = Layout.Control(Names[2] + Side + TEXT("_ik_ctrl"), Controls, ToWorld(C, FQuat::Identity, bRight), Limb.C, false,
+				{ TEXT("Box_Thick"), Color, FVector(1.2, 1.2, 1.0), FVector(0.0, 0.0, -1.8) }, Spaces);
+		}
+		else
+		{
+			Parts.IKControl = Layout.Control(Names[2] + Side + TEXT("_ik_ctrl"), Controls, HandControl, Limb.C, true,
+				{ TEXT("Box_Thick"), Color, FVector::OneVector, FVector::ZeroVector, RingAroundX }, Spaces);
+		}
+		Parts.Effector = Parts.IKControl;
+		Parts.Stretch = Layout.Channel(Part + Side + TEXT("_stretch_switch"), Parts.IKControl, ERigControlType::Bool, 0.0f, TEXT("Stretch"));
+		Parts.Softness = Layout.Channel(Part + Side + TEXT("_softness"), Parts.IKControl, ERigControlType::Float, 0.0f, TEXT("Softness"), 2.0f);
+		Parts.Pole = Layout.Control(Part + Side + TEXT("_pv_ik_ctrl"), Controls, PoleGlobal, Limb.B, true, PoleStyle, Spaces);
+		Parts.Switch = Layout.Channel(Part + Side + TEXT("_fk_ik_switch"), GlobalControl, ERigControlType::Bool, Limb.bLeg ? 1.0f : 0.0f, *(Part + Side + TEXT("_fk_ik_switch")));
+		Parts.IKControls = { Parts.IKControl, Parts.Pole };
+		Backward2.Add({ Parts.IKControl, BoneKey(Limb.C) });
+		Backward2.Add({ Parts.Pole, BoneKey(Limb.B) });
+
+		if (Limb.bLeg && Limb.Ball != INDEX_NONE)
+		{
+			// The ball of the foot, and the pivots a planted foot rolls over: heel, toe tip and ball (a "reverse foot").
+			const FVector Ball = At(Limb.Ball, bRight);
+			const FQuat BallRotation = BoneRotation(Limb.Ball, bRight, EBoneKind::Ball, Forward, FVector::UpVector);
+			const FTransform BallFK = ToWorld(Ball, Reaxis(BallRotation, -FVector::YAxisVector, FVector::XAxisVector), bRight);
+			const FRigElementKey BallControl = Layout.Control(TEXT("ball") + Side + TEXT("_fk_ctrl"), Parts.FKControls.Last(), BallFK, Limb.Ball, true,
+				{ TEXT("Circle_Thick"), FKColor, FVector(1.5, 1.5, 10.0), FVector::ZeroVector, RingAroundY });
+			Drive(Limb.Ball, BallControl, ForwardLimbs, Backward2);
+			Parts.FKControls.Add(BallControl);
+
+			const FLinearColor PivotColor = bRight ? Colors::RightPivot : Colors::LeftPivot;
+			const FQuat Pivot = Reaxis(RotationC, -FVector::YAxisVector, -FVector::XAxisVector);
+			const FVector HeelAt(C.X - 1.53 * Size, C.Y - 2.35 * Size, Ball.Z - 0.12 * Size);
+			const FVector TipAt = Ball + FVector(-0.19, 2.98, -0.14) * Size;
+			const FString Suffix = Side + TEXT("_ctrl");
+			const FString& Foot = Side;
+			const FStyle PivotStyle{ TEXT("Sphere_Thick"), PivotColor, FVector(0.5, 0.5, 0.001) };
+			const FTransform HeelGlobal = ToWorld(HeelAt, Pivot, bRight);
+			const FTransform TipGlobal = ToWorld(TipAt, Pivot, bRight);
+			const FTransform BallGlobal = ToWorld(Ball, Pivot, bRight);
+			const FTransform AnkleGlobal = ToWorld(C, Pivot, bRight);
+
+			Parts.HeelControl = Layout.Control(TEXT("heel") + Suffix, Parts.IKControl, HeelGlobal, Limb.C, true, PivotStyle);
+			Parts.Heel = Layout.Null(TEXT("heel") + Foot, Parts.IKControl, HeelGlobal, Limb.C);
+			Parts.TipControl = Layout.Control(TEXT("tip") + Suffix, Parts.Heel, TipGlobal, Limb.Ball, true, PivotStyle);
+			Parts.Tip = Layout.Null(TEXT("tip") + Foot, Parts.Heel, TipGlobal, Limb.Ball);
+			Parts.BallIKControl = Layout.Control(TEXT("ball") + Side + TEXT("_ik_ctrl"), Parts.Tip, ToWorld(Ball, FQuat::Identity, bRight), Limb.Ball, false,
+				{ TEXT("Circle_Thick"), Color, FVector(1.3, 1.3, 10.0), FVector::ZeroVector, bRight ? RingAroundY.Inverse() : RingAroundY });
+			Parts.BallPivot = Layout.Null(TEXT("foot_bk1") + Foot, Parts.Tip, BallGlobal, Limb.Ball);
+			Parts.BallPivotControl = Layout.Control(TEXT("foot_bk1") + Suffix, Parts.BallPivot, BallGlobal, Limb.Ball, true, { TEXT("Box_Thick"), PivotColor, FVector(0.5, 0.5, 1.0) });
+			Parts.Effector = Layout.Null(TEXT("foot_ik") + Foot, Parts.BallPivotControl, AnkleGlobal, Limb.C);
+			Parts.RollSpace = Layout.Null(TEXT("foot_roll") + Foot + TEXT("_bfr"), Parts.BallPivotControl, AnkleGlobal, Limb.C);
+			Parts.RollControl = Layout.Control(TEXT("foot_roll") + Suffix, Parts.RollSpace, AnkleGlobal, Limb.C, true, { TEXT("Sphere_Thick"), PivotColor });
+			Parts.RollBlend = Layout.Channel(TEXT("roll_blend") + Suffix, Parts.RollControl, ERigControlType::Float, 1.0f, TEXT("Blend"));
+			Parts.IKControls.Append({ Parts.HeelControl, Parts.TipControl, Parts.BallIKControl, Parts.BallPivotControl, Parts.RollControl });
+			// Baking to the rig keeps the foot's motion on the foot target: the pivots go back to rest.
+			Backward2.Append({ { Parts.HeelControl, Parts.IKControl }, { Parts.Heel, Parts.IKControl }, { Parts.TipControl, Parts.Heel }, { Parts.Tip, Parts.Heel },
+				{ Parts.BallPivot, Parts.Tip }, { Parts.BallPivotControl, Parts.BallPivot }, { Parts.RollSpace, Parts.BallPivotControl }, { Parts.RollControl, Parts.RollSpace } });
+			Backward2.Add({ Parts.BallIKControl, BoneKey(Limb.Ball) });
+
+			ExtraSpace[Limb.Ball] = Layout.Null(TEXT("toes") + Side + TEXT("_space"), Controls, ToWorld(Ball, BallRotation, bRight), Limb.Ball);
+			Backward2.Add({ ExtraSpace[Limb.Ball], BoneKey(Limb.Ball) });
+			ForwardExtras.Add({ ExtraSpace[Limb.Ball], BoneKey(Limb.Ball) });
+		}
+		else if (!Limb.bLeg)
+		{
+			ExtraSpace[Limb.C] = Layout.Null(TEXT("fingers") + Side + TEXT("_space"), Controls, GlobalC, Limb.C);
+			Backward2.Add({ ExtraSpace[Limb.C], BoneKey(Limb.C) });
+			ForwardExtras.Add({ ExtraSpace[Limb.C], BoneKey(Limb.C) });
+		}
+		OutReport.IKLimbs.Add(FString::Printf(TEXT("%s (%s > %s > %s)"), *(Part + Side), *Bones[Limb.A].Name.ToString(), *Bones[Limb.B].Name.ToString(), *Bones[Limb.C].Name.ToString()));
+	}
+	if (!Head.IKSpace.Name.IsNone())
+	{
+		Head.Switch = Layout.Channel(TEXT("neck_fk_ik_switch"), GlobalControl, ERigControlType::Bool, 0.0f, TEXT("neck_fk_ik_switch"));
+	}
+	const FName ShowSwitch = Layout.Channel(TEXT("ShowBodyControls"), GlobalControl, ERigControlType::Bool, 1.0f, TEXT("ShowBodyControls"));
+
+	// ---- The other bones: fingers, toes, and whatever else hangs from the body (hair, a tail, a jaw), one FK control each. Bones between
+	// two body bones (a fifth spine bone, an extra shoulder bone) get none: they go with the bone above them. ----
+	TArray<bool> bLeadsToRole = bHasRole;
+	for (int32 Index = NumBones - 1; Index > 0; --Index)
+	{
+		if (bLeadsToRole[Index])
+		{
+			bLeadsToRole[Bones[Index].Parent] = true;
+		}
+	}
+	const TArray<FVector> Direction = GetBoneDirections(Bones);
+	for (int32 Index = 1; Index < NumBones; ++Index)
 	{
 		FBone& Bone = Bones[Index];
-		if (!Bone.bKeep)
+		if (!Bone.bKeep || bLeadsToRole[Index])
 		{
 			continue;
 		}
-
-		int32 ParentWithControl = Bone.Parent;
-		while (ParentWithControl != INDEX_NONE && Bones[ParentWithControl].Control.IsNone())
+		FRigElementKey Parent(Bones[Bone.Parent].Control, ERigElementType::Control);
+		if (Bones[Bone.Parent].Control.IsNone())
 		{
-			ParentWithControl = Bones[ParentWithControl].Parent;
+			FRigElementKey& Space = ExtraSpace[Bone.Parent];
+			if (!Space.IsValid())
+			{
+				Space = Layout.Null(Bones[Bone.Parent].Name.ToString() + TEXT("_space"), OffsetControl, FTransform(Bones[Bone.Parent].Global.GetRotation(), Bones[Bone.Parent].Global.GetLocation()), Bone.Parent);
+				Backward2.Add({ Space, BoneKey(Bone.Parent) });
+				ForwardExtras.Add({ Space, BoneKey(Bone.Parent) });
+			}
+			Parent = Space;
 		}
-		const FRigElementKey ParentKey = ParentWithControl != INDEX_NONE ? FRigElementKey(Bones[ParentWithControl].Control, ERigElementType::Control) : FRigElementKey();
-		const FTransform ParentGlobal = ParentWithControl != INDEX_NONE ? Bones[ParentWithControl].Global : FTransform::Identity;
 
-		const FString Lower = Bone.Name.ToString().ToLower();
-		const ESide Side = GetSide(Bone.Name.ToString());
-		const bool bIsRoot = ParentWithControl == INDEX_NONE;
-		const bool bIsPelvis = !bIsRoot && Side == ESide::Center && (Lower.Contains(TEXT("pelvis")) || Lower.Contains(TEXT("hips")) || Lower.EndsWith(TEXT("hip")));
-		const bool bIsBody = Side == ESide::Center && (Lower.Contains(TEXT("spine")) || Lower.Contains(TEXT("chest")) || Lower.Contains(TEXT("neck")) || Lower.Contains(TEXT("head")));
-
-		// Ring sizes, in cm: the root a big circle on the ground, the body around the torso, limbs around the limb, fingers small.
-		double Radius = FMath::Clamp(Length[Index] * 0.22, Height * 0.012, Height * 0.05);
-		FVector RingAxisWorld = Direction[Index];
-		FName ShapeName = CircleShape;
-		if (bIsRoot)
+		// Which hand or foot it is on, if any.
+		const FLimb* OnLimb = nullptr;
+		for (int32 Above = Bone.Parent; Above != INDEX_NONE && !OnLimb; Above = Bones[Above].Parent)
 		{
-			Radius = Height * 0.3;
-			RingAxisWorld = FVector::UpVector;
+			OnLimb = Body.Limbs.FindByPredicate([Above](const FLimb& Limb) { return Above == Limb.C || Above == Limb.Ball; });
 		}
-		else if (bIsPelvis)
-		{
-			Radius = Height * 0.055;
-			ShapeName = BoxShape;
-			RingAxisWorld = FVector::UpVector;
-		}
-		else if (bIsBody)
-		{
-			Radius = Lower.Contains(TEXT("head")) ? Height * 0.07 : Lower.Contains(TEXT("neck")) ? Height * 0.05 : Height * 0.11;
-		}
-		const FVector RingAxisLocal = Bone.Global.GetRotation().UnrotateVector(RingAxisWorld);
 
-		FRigControlSettings ControlSettings;
-		ControlSettings.ControlType = ERigControlType::EulerTransform;
-		ControlSettings.AnimationType = ERigControlAnimationType::AnimationControl;
-		ControlSettings.DisplayName = Bone.Name;
-		ControlSettings.ShapeName = ShapeName;
-		ControlSettings.ShapeColor = GetSideColor(Side, false);
-		ControlSettings.bShapeVisible = true;
-
-		const FName ControlName(*(Bone.Name.ToString() + TEXT("_ctrl")));
-		const FTransform Offset = Bone.Global.GetRelativeTransform(ParentGlobal);
-		const FTransform Shape = MakeShapeTransform(*Rig, ShapeName, RingAxisLocal, Radius, Bone.Global.GetScale3D().GetAbsMax());
-		const FRigElementKey Key = HierarchyController->AddControl(ControlName, ParentKey, ControlSettings, FRigControlValue::Make(FEulerTransform::Identity), Offset, Shape, false, false);
-		if (!Key.IsValid())
+		const FString Name = Bone.Name.ToString() + TEXT("_ctrl");
+		FRigElementKey Key;
+		if (OnLimb)
 		{
-			OutError = FText::Format(LOCTEXT("AddControlFailed", "Could not add the control for {0}."), FText::FromName(Bone.Name));
-			return nullptr;
+			const bool bRight = OnLimb->Side == ESide::Right;
+			const FVector Along = MirrorX(Facing.GetRotation().UnrotateVector(Direction[Index]), bRight);
+			const FVector Z = OnLimb->bLeg ? FVector::XAxisVector : HandZ[OnLimb->C];
+			const FQuat Rotation = BoneRotation(Index, bRight, Lower(Index).Contains(TEXT("thumb")) ? EBoneKind::Thumb : EBoneKind::Finger, Along, Z);
+			Key = Layout.Control(Name, Parent, ToWorld(At(Index, bRight), Rotation, bRight), Index, true, OnLimb->bLeg
+				? FStyle{ TEXT("Arrow_Thick"), bRight ? Colors::Right : Colors::Left, FVector(0.25, 0.25, 2.5), FVector(0.0, -2.0, 0.0), RingAroundX }
+				: FStyle{ TEXT("Arrow_Thick"), bRight ? Colors::RightBright : Colors::Left, FVector(0.3, 0.3, 2.5), FVector(0.0, 2.0, 0.0), FQuat(1.0, 0.0, 0.0, 0.0) });
+		}
+		else
+		{
+			const ESide Side = GetSide(Bone.Name.ToString());
+			const FLinearColor Color = Side == ESide::Left ? Colors::Left : Side == ESide::Right ? Colors::Right : Colors::Yellow;
+			const double Length = Bone.Children.IsEmpty() ? 0.0 : (Bones[Bone.Children[0]].Global.GetLocation() - Bone.Global.GetLocation()).Size();
+			const double Radius = FMath::Clamp(Length * 0.22, Height * 0.012, Height * 0.05);
+			const FTransform Shape = MakeShapeTransform(*Rig, TEXT("Circle_Thick"), Bone.Global.GetRotation().UnrotateVector(Direction[Index]), Radius);
+			Key = Layout.ControlWithShape(Name, Parent, FTransform(Bone.Global.GetRotation(), Bone.Global.GetLocation()), Index, true, TEXT("Circle_Thick"), Color, Shape);
 		}
 		Bone.Control = Key.Name;
-		FKControls.Add(Key.Name);
-		FKBones.Add(Bone.Name);
-		if (bIsRoot && RootControl.IsNone())
-		{
-			RootControl = Key.Name;
-		}
-	}
-	OutReport.NumFKControls = FKControls.Num();
-
-	// ---- Limbs for IK: a hand or foot (topmost of its kind), then the two posable bones above it ----
-	TArray<FLimb> Limbs;
-	{
-		const auto PosableParent = [&Bones](int32 Index)
-		{
-			int32 Parent = Bones[Index].Parent;
-			while (Parent != INDEX_NONE)
-			{
-				const FString Lower = Bones[Parent].Name.ToString().ToLower();
-				if (Bones[Parent].bKeep && !Lower.Contains(TEXT("twist")) && !Lower.Contains(TEXT("roll")))
-				{
-					break;
-				}
-				Parent = Bones[Parent].Parent;
-			}
-			return Parent;
-		};
-
-		// Which way the character faces: from the feet to the toes, else Unreal's usual +Y.
-		FVector Forward(0.0, 1.0, 0.0);
-		for (int32 Index = 0; Index < NumBones; ++Index)
-		{
-			const FString Lower = Bones[Index].Name.ToString().ToLower();
-			if (Bones[Index].bKeep && Lower.Contains(TEXT("foot")) && !Bones[Index].Children.IsEmpty())
-			{
-				FVector ToToe = Bones[Bones[Index].Children[0]].Global.GetLocation() - Bones[Index].Global.GetLocation();
-				ToToe.Z = 0.0;
-				if (ToToe.Size() > Height * 0.02)
-				{
-					Forward = ToToe.GetSafeNormal();
-					break;
-				}
-			}
-		}
-
-		TMap<FString, int32> NameCounts;
-		for (int32 C = 0; C < NumBones; ++C)
-		{
-			const FBone& End = Bones[C];
-			const FString Lower = End.Name.ToString().ToLower();
-			const bool bHand = Lower.Contains(TEXT("hand"));
-			const bool bFoot = Lower.Contains(TEXT("foot"));
-			const ESide Side = GetSide(End.Name.ToString());
-			if (!End.bKeep || (!bHand && !bFoot) || Side == ESide::Center || End.Parent == INDEX_NONE)
-			{
-				continue;
-			}
-			const FString ParentLower = Bones[End.Parent].Name.ToString().ToLower();
-			if (ParentLower.Contains(bHand ? TEXT("hand") : TEXT("foot")))
-			{
-				continue; // LeftHandIndex1 is a finger, not a hand
-			}
-			const int32 B = PosableParent(C);
-			const int32 A = B != INDEX_NONE ? PosableParent(B) : INDEX_NONE;
-			if (A == INDEX_NONE)
-			{
-				continue;
-			}
-
-			FLimb Limb;
-			Limb.bLeg = bFoot;
-			Limb.Side = Side;
-			Limb.A = A;
-			Limb.B = B;
-			Limb.C = C;
-			const FVector PA = Bones[A].Global.GetLocation();
-			const FVector PB = Bones[B].Global.GetLocation();
-			const FVector PC = Bones[C].Global.GetLocation();
-			Limb.LengthA = (PB - PA).Size();
-			Limb.LengthB = (PC - PB).Size();
-			if (Limb.LengthA < Height * 0.04 || Limb.LengthB < Height * 0.04)
-			{
-				continue;
-			}
-
-			// The pole: out from the elbow or knee the way the limb bends, in the reference pose. A limb that is perfectly straight there
-			// bends forward (knees) or back (elbows). The Backwards Solve places it the same way on every frame (see PolePosition below).
-			const FVector AToC = (PC - PA).GetSafeNormal();
-			const FVector Bend = (PB - PA) - FVector::DotProduct(PB - PA, AToC) * AToC;
-			const FVector RestDirection = Bend.Size() > Limb.LengthA * 1e-4 ? Bend.GetSafeNormal() : (bFoot ? Forward : -Forward);
-			Limb.PoleDirectionInB = Bones[B].Global.GetRotation().UnrotateVector(RestDirection);
-			Limb.PoleDistance = (Limb.LengthA + Limb.LengthB) * 0.5;
-			Limb.PoleWorld = PB + (Bend + RestDirection * Limb.LengthA * 0.05).GetSafeNormal() * Limb.PoleDistance;
-
-			FString Name = FString(bFoot ? TEXT("leg") : TEXT("arm")) + (Side == ESide::Left ? TEXT("_l") : TEXT("_r"));
-			const int32 Count = NameCounts.FindOrAdd(Name)++;
-			if (Count > 0)
-			{
-				Name += FString::Printf(TEXT("_%d"), Count + 1);
-			}
-			Limb.Name = Name;
-			Limbs.Add(MoveTemp(Limb));
-		}
+		Drive(Index, Key, ForwardExtras, Backward2);
+		AlwaysShown.Add(Key);
 	}
 
-	// IK, pole and switch controls, under the root's control so root motion carries them. The IK target and pole are lined up with the
-	// world (the root), not with the hand or foot bone, so their Location Z is up and their rotations turn about world axes; the hand or foot
-	// keeps its own rest orientation under the target (see RestRotation in the graphs).
-	const FRigElementKey IKParent = RootControl.IsNone() ? FRigElementKey() : FRigElementKey(RootControl, ERigElementType::Control);
-	const FTransform IKParentGlobal = RootControl.IsNone() ? FTransform::Identity : Hierarchy->GetGlobalTransform(IKParent, /*bInitial*/ true);
-	for (FLimb& Limb : Limbs)
+	if (!Layout.FirstError.IsEmpty())
 	{
-		const FBone& End = Bones[Limb.C];
-		Limb.RestRotation = End.Global.GetRotation();
-
-		FRigControlSettings IKSettings;
-		IKSettings.ControlType = ERigControlType::EulerTransform;
-		IKSettings.AnimationType = ERigControlAnimationType::AnimationControl;
-		IKSettings.DisplayName = FName(*(Limb.Name + TEXT(" IK target")));
-		IKSettings.ShapeName = BoxShape;
-		IKSettings.ShapeColor = GetSideColor(Limb.Side, true);
-		const FTransform IKShape = MakeShapeTransform(*Rig, BoxShape, FVector::ZeroVector, Height * (Limb.bLeg ? 0.05 : 0.04), 1.0);
-		Limb.IKControl = HierarchyController->AddControl(FName(*(End.Name.ToString() + TEXT("_ik_ctrl"))), IKParent, IKSettings,
-			FRigControlValue::Make(FEulerTransform::Identity), FTransform(End.Global.GetLocation()).GetRelativeTransform(IKParentGlobal), IKShape, false, false).Name;
-
-		FRigControlSettings PoleSettings;
-		PoleSettings.ControlType = ERigControlType::Position;
-		PoleSettings.AnimationType = ERigControlAnimationType::AnimationControl;
-		PoleSettings.DisplayName = FName(*(Limb.Name + TEXT(" pole")));
-		PoleSettings.ShapeName = DiamondShape;
-		PoleSettings.ShapeColor = GetSideColor(Limb.Side, true);
-		const FTransform PoleShape = MakeShapeTransform(*Rig, DiamondShape, FVector::ZeroVector, Height * 0.02, 1.0);
-		Limb.PoleControl = HierarchyController->AddControl(FName(*(Bones[Limb.B].Name.ToString() + TEXT("_pole_ctrl"))), IKParent, PoleSettings,
-			FRigControlValue::Make(FVector3f::ZeroVector), FTransform(Limb.PoleWorld).GetRelativeTransform(IKParentGlobal), PoleShape, false, false).Name;
-
-		// The switch is 0 until keyed, because AnimBench's layer adds keys to a control's value: legs start on IK and their switch turns
-		// FK on (leg_l_fk), arms start on FK and theirs turns IK on (arm_l_ik). A key of 1 always means "switch"; values in between blend.
-		FRigControlSettings SwitchSettings;
-		SwitchSettings.ControlType = ERigControlType::Float;
-		SwitchSettings.AnimationType = ERigControlAnimationType::AnimationControl;
-		SwitchSettings.DisplayName = FName(*(Limb.Name + (Limb.bLeg ? TEXT(" FK (1 = FK)") : TEXT(" IK (1 = IK)"))));
-		SwitchSettings.bShapeVisible = false;
-		SwitchSettings.SetupLimitArrayForType(/*bLimitTranslation*/ true, true, true);
-		SwitchSettings.MinimumValue = FRigControlValue::Make(0.0f);
-		SwitchSettings.MaximumValue = FRigControlValue::Make(1.0f);
-		Limb.SwitchControl = HierarchyController->AddControl(FName(*(Limb.Name + (Limb.bLeg ? TEXT("_fk") : TEXT("_ik")))), IKParent, SwitchSettings,
-			FRigControlValue::Make(0.0f), FTransform::Identity, FTransform::Identity, false, false).Name;
-
-		if (Limb.IKControl.IsNone() || Limb.PoleControl.IsNone() || Limb.SwitchControl.IsNone())
-		{
-			OutError = FText::Format(LOCTEXT("AddIKFailed", "Could not add the IK controls for {0}."), FText::FromString(Limb.Name));
-			return nullptr;
-		}
-		OutReport.IKLimbs.Add(FString::Printf(TEXT("%s (%s > %s > %s)"), *Limb.Name, *Bones[Limb.A].Name.ToString(), *Bones[Limb.B].Name.ToString(), *End.Name.ToString()));
+		OutError = FText::Format(LOCTEXT("AddControlFailed", "Could not add {0} to the rig."), FText::FromString(Layout.FirstError));
+		return nullptr;
 	}
 
 	// ---- Graph ----
 	Progress.EnterProgressFrame(1.0f, LOCTEXT("ProgressGraph", "Building the graph..."));
-	FGraph Graph;
+	FSolve Graph;
 	Graph.Controller = Controller;
 
-	URigVMNode* Forward = nullptr;
+	URigVMNode* ForwardEvent = nullptr;
 	for (URigVMNode* Node : Model->GetNodes())
 	{
 		const URigVMUnitNode* Unit = Cast<URigVMUnitNode>(Node);
 		if (Unit && Unit->GetScriptStruct() == FRigUnit_BeginExecution::StaticStruct())
 		{
-			Forward = Node;
+			ForwardEvent = Node;
 			Controller->SetNodePosition(Node, FVector2D(0.0, 0.0), false);
 			break;
 		}
 	}
-	if (!Forward)
+	if (!ForwardEvent)
 	{
-		Forward = Graph.Add(FRigUnit_BeginExecution::StaticStruct(), FVector2D(0.0, 0.0));
+		ForwardEvent = Graph.Add(FRigUnit_BeginExecution::StaticStruct(), FVector2D(0.0, 0.0));
 	}
-
-	const FString Global = TEXT("GlobalSpace");
-	TArray<ERigElementType> ControlTypes;
-	TArray<ERigElementType> BoneTypes;
-	ControlTypes.Init(ERigElementType::Control, FKControls.Num());
-	BoneTypes.Init(ERigElementType::Bone, FKBones.Num());
-
-	// Forward Solve: every FK bone takes its control's transform (parents first), then each limb's IK, weighted by its switch.
-	URigVMNode* ReadControls = Graph.Add(FRigUnit_GetTransformItemArray::StaticStruct(), FVector2D(250.0, 200.0), TEXT("FK Controls"));
-	Graph.Set(ReadControls, TEXT("Items"), KeyArrayText(FKControls, ControlTypes));
-	Graph.Set(ReadControls, TEXT("Space"), Global);
-	URigVMNode* SetBones = Graph.Add(FRigUnit_SetTransformItemArray::StaticStruct(), FVector2D(700.0, 0.0), TEXT("FK Bones"));
-	Graph.Set(SetBones, TEXT("Items"), KeyArrayText(FKBones, BoneTypes));
-	Graph.Set(SetBones, TEXT("Space"), Global);
-	Graph.Link(ReadControls, TEXT("Transforms"), SetBones, TEXT("Transforms"));
-	Graph.Exec(Forward, SetBones);
-
-	// Small helpers for the limb graphs: read an item's global transform, and a math node fed from two pins.
-	const auto GetItem = [&Graph, &Global](FName Name, ERigElementType Type, const FVector2D& At, const FString& Title)
-	{
-		URigVMNode* Node = Graph.Add(FRigUnit_GetTransform::StaticStruct(), At, Title);
-		Graph.Set(Node, TEXT("Item"), KeyText(Name, Type));
-		Graph.Set(Node, TEXT("Space"), Global);
-		return Node;
-	};
-	const auto Math = [&Graph](UScriptStruct* Struct, const FVector2D& At, const URigVMNode* NodeA, const FString& PinA, const URigVMNode* NodeB, const FString& PinB)
-	{
-		URigVMNode* Node = Graph.Add(Struct, At);
-		Graph.Link(NodeA, PinA, Node, TEXT("A"));
-		Graph.Link(NodeB, PinB, Node, TEXT("B"));
-		return Node;
-	};
-	const FString Position = TEXT("Transform.Translation");
+	const FString Location = TEXT("Transform.Translation");
 	const FString Rotation = TEXT("Transform.Rotation");
+	const FString Result = TEXT("Result");
 
-	// Each limb's IK works on the pose the FK pass made (the animation underneath plus the FK keys). The two-bone solver finds where the
-	// elbow or knee goes for the IK target and pole; the upper bone then turns by the smallest rotation that takes the elbow there, the lower
-	// bone by the smallest one that takes the hand or foot to the target, and the hand or foot takes the target's rotation. With no IK keys
-	// the target and pole sit where the Backwards Solve put them, the solved elbow is where it already is, and nothing turns: the
-	// animation comes through exactly, whatever the joint does. The switch weights all three.
-	URigVMNode* LastForward = SetBones;
-	double Column = 1200.0;
-	for (const FLimb& Limb : Limbs)
+	// Construction Event: puts every null and control where it belongs on the mesh the rig is used with, from the mesh's own bones, so a rig
+	// made for one character fits the others on its skeleton. A control that is lined up with the world keeps its rotation.
 	{
-		const FName NameA = Bones[Limb.A].Name;
-		const FName NameB = Bones[Limb.B].Name;
-		const FName NameC = Bones[Limb.C].Name;
-
-		URigVMNode* GetA = GetItem(NameA, ERigElementType::Bone, FVector2D(Column, 300.0), Limb.Name + TEXT(": ") + NameA.ToString());
-		URigVMNode* GetB = GetItem(NameB, ERigElementType::Bone, FVector2D(Column, 450.0), Limb.Name + TEXT(": ") + NameB.ToString());
-		URigVMNode* GetC = GetItem(NameC, ERigElementType::Bone, FVector2D(Column, 600.0), Limb.Name + TEXT(": ") + NameC.ToString());
-		URigVMNode* GetTarget = GetItem(Limb.IKControl, ERigElementType::Control, FVector2D(Column, 750.0), Limb.Name + TEXT(": IK target"));
-		URigVMNode* GetPole = GetItem(Limb.PoleControl, ERigElementType::Control, FVector2D(Column, 900.0), Limb.Name + TEXT(": pole"));
-		URigVMNode* GetSwitch = Graph.Add(FRigUnit_GetControlFloat::StaticStruct(), FVector2D(Column, 1050.0), Limb.Name + TEXT(": switch"));
-		Graph.Set(GetSwitch, TEXT("Control"), Limb.SwitchControl.ToString());
-
-		// How much IK: an arm's switch as it is (1 = IK), a leg's the other way round (1 = FK).
-		URigVMNode* Weight = GetSwitch;
-		FString WeightPin = TEXT("FloatValue");
-		if (Limb.bLeg)
+		Graph.Begin(Graph.Add(FRigUnit_PrepareForExecution::StaticStruct(), FVector2D(0.0, -2400.0)), FVector2D(350.0, -2400.0));
+		TArray<FRigElementKey> Items;
+		TArray<FRigElementKey> PlacedOn;
+		TArray<FString> Offsets;
+		TArray<FString> Turns;
+		for (const FLayout::FPlaced& Placed : Layout.Placed)
 		{
-			Weight = Graph.Add(FRigVMFunction_MathFloatSub::StaticStruct(), FVector2D(Column + 250.0, 1050.0));
-			Graph.Set(Weight, TEXT("A"), TEXT("1.0"));
-			Graph.Link(GetSwitch, TEXT("FloatValue"), Weight, TEXT("B"));
-			WeightPin = TEXT("Result");
+			const FTransform& Bone = Bones[Placed.Bone].Global;
+			Items.Add(Placed.Key);
+			PlacedOn.Add(BoneKey(Placed.Bone));
+			Offsets.Add(TransformText(Placed.Global.GetRelativeTransform(FTransform(Placed.bTurnsWithBone ? Bone.GetRotation() : FQuat::Identity, Bone.GetLocation()))));
+			Turns.Add(Placed.bTurnsWithBone ? TEXT("1.000000") : TEXT("0.000000"));
 		}
-
-		URigVMNode* LengthA = Math(FRigVMFunction_MathVectorDistance::StaticStruct(), FVector2D(Column + 300.0, 350.0), GetA, Position, GetB, Position);
-		URigVMNode* LengthB = Math(FRigVMFunction_MathVectorDistance::StaticStruct(), FVector2D(Column + 300.0, 500.0), GetB, Position, GetC, Position);
-		URigVMNode* Solve = Graph.Add(FRigUnit_TwoBoneIKSimpleVectors::StaticStruct(), FVector2D(Column + 550.0, 600.0), Limb.Name + TEXT(": solve"));
-		Graph.Link(GetA, Position, Solve, TEXT("Root"));
-		Graph.Link(GetPole, Position, Solve, TEXT("PoleVector"));
-		Graph.Link(GetTarget, Position, Solve, TEXT("Effector"));
-		Graph.Link(LengthA, TEXT("Result"), Solve, TEXT("BoneALength"));
-		Graph.Link(LengthB, TEXT("Result"), Solve, TEXT("BoneBLength"));
-
-		// Upper bone: from where the elbow is to where it should be.
-		URigVMNode* ElbowNow = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 850.0, 300.0), GetB, Position, GetA, Position);
-		URigVMNode* ElbowWanted = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 850.0, 450.0), Solve, TEXT("Elbow"), GetA, Position);
-		URigVMNode* TurnA = Math(FRigVMFunction_MathQuaternionFromTwoVectors::StaticStruct(), FVector2D(Column + 1050.0, 350.0), ElbowNow, TEXT("Result"), ElbowWanted, TEXT("Result"));
-		URigVMNode* RotationA = Math(FRigVMFunction_MathQuaternionMul::StaticStruct(), FVector2D(Column + 1250.0, 350.0), TurnA, TEXT("Result"), GetA, Rotation);
-		URigVMNode* SetA = Graph.Add(FRigUnit_SetRotation::StaticStruct(), FVector2D(Column + 1450.0, 0.0), Limb.Name + TEXT(": turn ") + NameA.ToString());
-		Graph.Set(SetA, TEXT("Item"), KeyText(NameA, ERigElementType::Bone));
-		Graph.Set(SetA, TEXT("Space"), Global);
-		Graph.Link(RotationA, TEXT("Result"), SetA, TEXT("Value"));
-		Graph.Link(Weight, WeightPin, SetA, TEXT("Weight"));
-
-		// Lower bone, read again after the upper one turned: from where the hand or foot is to the target.
-		URigVMNode* GetB2 = GetItem(NameB, ERigElementType::Bone, FVector2D(Column + 1450.0, 450.0), Limb.Name + TEXT(": ") + NameB.ToString() + TEXT(" (turned)"));
-		URigVMNode* GetC2 = GetItem(NameC, ERigElementType::Bone, FVector2D(Column + 1450.0, 600.0), Limb.Name + TEXT(": ") + NameC.ToString() + TEXT(" (turned)"));
-		URigVMNode* EndNow = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 1750.0, 450.0), GetC2, Position, GetB2, Position);
-		URigVMNode* EndWanted = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 1750.0, 600.0), GetTarget, Position, GetB2, Position);
-		URigVMNode* TurnB = Math(FRigVMFunction_MathQuaternionFromTwoVectors::StaticStruct(), FVector2D(Column + 1950.0, 500.0), EndNow, TEXT("Result"), EndWanted, TEXT("Result"));
-		URigVMNode* RotationB = Math(FRigVMFunction_MathQuaternionMul::StaticStruct(), FVector2D(Column + 2150.0, 500.0), TurnB, TEXT("Result"), GetB2, Rotation);
-		URigVMNode* SetB = Graph.Add(FRigUnit_SetRotation::StaticStruct(), FVector2D(Column + 2350.0, 0.0), Limb.Name + TEXT(": turn ") + NameB.ToString());
-		Graph.Set(SetB, TEXT("Item"), KeyText(NameB, ERigElementType::Bone));
-		Graph.Set(SetB, TEXT("Space"), Global);
-		Graph.Link(RotationB, TEXT("Result"), SetB, TEXT("Value"));
-		Graph.Link(Weight, WeightPin, SetB, TEXT("Weight"));
-
-		// Hand or foot: its rest orientation turned by the target (which is lined up with the world).
-		URigVMNode* EndRotation = Graph.Add(FRigVMFunction_MathTransformMul::StaticStruct(), FVector2D(Column + 2450.0, 600.0));
-		Graph.Set(EndRotation, TEXT("A"), TransformText(FTransform(Limb.RestRotation)));
-		Graph.Link(GetTarget, TEXT("Transform"), EndRotation, TEXT("B"));
-		URigVMNode* SetC = Graph.Add(FRigUnit_SetRotation::StaticStruct(), FVector2D(Column + 2700.0, 0.0), Limb.Name + TEXT(": turn ") + NameC.ToString());
-		Graph.Set(SetC, TEXT("Item"), KeyText(NameC, ERigElementType::Bone));
-		Graph.Set(SetC, TEXT("Space"), Global);
-		Graph.Link(EndRotation, TEXT("Result.Rotation"), SetC, TEXT("Value"));
-		Graph.Link(Weight, WeightPin, SetC, TEXT("Weight"));
-
-		Graph.Exec(LastForward, SetA);
-		Graph.Exec(SetA, SetB);
-		Graph.Exec(SetB, SetC);
-		LastForward = SetC;
-		Column += 3100.0;
+		Graph.Block(TEXT("Place the controls on the mesh's bones"), 2150.0, 1000.0);
+		URigVMNode* Loop = Graph.ForEach(Items, Graph.At(0.0, 0.0));
+		URigVMNode* On = Graph.Beside(Loop, FRigElementKey::StaticStruct(), TEXT("FRigElementKey"), Graph.At(300.0, 200.0), FSolve::KeysText(PlacedOn));
+		URigVMNode* Offset = Graph.Beside(Loop, TBaseStructure<FTransform>::Get(), TEXT("FTransform"), Graph.At(300.0, 400.0), TEXT("(") + FString::Join(Offsets, TEXT(",")) + TEXT(")"));
+		URigVMNode* Turn = Graph.Beside(Loop, nullptr, TEXT("float"), Graph.At(300.0, 600.0), TEXT("(") + FString::Join(Turns, TEXT(",")) + TEXT(")"));
+		URigVMNode* Bone = Graph.Add(FRigUnit_GetTransform::StaticStruct(), Graph.At(600.0, 200.0));
+		Graph.Link(On, TEXT("Element"), Bone, TEXT("Item"));
+		Graph.Set(Bone, TEXT("Space"), TEXT("GlobalSpace"));
+		Graph.Set(Bone, TEXT("bInitial"), TEXT("True"));
+		URigVMNode* Turned = Graph.Add(FRigVMFunction_MathQuaternionSlerp::StaticStruct(), Graph.At(950.0, 450.0));
+		Graph.Link(Bone, Rotation, Turned, TEXT("B"));
+		Graph.Link(Turn, TEXT("Element"), Turned, TEXT("T"));
+		URigVMNode* Place = Graph.Add(FRigVMFunction_MathTransformMul::StaticStruct(), Graph.At(1250.0, 300.0));
+		Graph.Link(Offset, TEXT("Element"), Place, TEXT("A"));
+		Graph.Link(Bone, Location, Place, TEXT("B.Translation"));
+		Graph.Link(Turned, Result, Place, TEXT("B.Rotation"));
+		URigVMNode* SetNode = Graph.Add(FRigUnit_SetTransform::StaticStruct(), Graph.At(1700.0, 0.0));
+		Graph.Link(Loop, TEXT("Element"), SetNode, TEXT("Item"));
+		Graph.Link(Place, Result, SetNode, TEXT("Value"));
+		Graph.Set(SetNode, TEXT("Space"), TEXT("GlobalSpace"));
+		Graph.Set(SetNode, TEXT("bInitial"), TEXT("True"));
+		Graph.Then(SetNode);
 	}
 
-	// Backwards Solve: every FK control takes its bone's transform (parents first); each IK target sits on its hand or foot, and each pole
-	// out from its elbow or knee (see below). The switches keep their values.
-	URigVMNode* Backward = Graph.Add(FRigUnit_InverseExecution::StaticStruct(), FVector2D(0.0, 1400.0));
-
-	URigVMNode* ReadBones = Graph.Add(FRigUnit_GetTransformItemArray::StaticStruct(), FVector2D(250.0, 1600.0), TEXT("Bones"));
-	Graph.Set(ReadBones, TEXT("Items"), KeyArrayText(FKBones, BoneTypes));
-	Graph.Set(ReadBones, TEXT("Space"), Global);
-	URigVMNode* SetControls = Graph.Add(FRigUnit_SetTransformItemArray::StaticStruct(), FVector2D(700.0, 1400.0), TEXT("Controls from bones"));
-	Graph.Set(SetControls, TEXT("Items"), KeyArrayText(FKControls, ControlTypes));
-	Graph.Set(SetControls, TEXT("Space"), Global);
-	Graph.Link(ReadBones, TEXT("Transforms"), SetControls, TEXT("Transforms"));
-	Graph.Exec(Backward, SetControls);
-
-	// The pole, on every frame: out from the elbow or knee, in the plane the limb makes now (so the solver puts the joint back exactly
-	// where it is) and on the side it bends to. A limb that is almost straight has no clear plane or side; its pole then follows the
-	// bend direction stored in the elbow or knee bone's own space (Limb.PoleDirectionInB), brought into the plane.
-	//   Bend    = (B - A) minus its part along C - A
-	//   Stored  = B's rotation applied to PoleDirectionInB, minus its part along the plane's normal N = (B - A) x (C - A)
-	//   Pole    = B + unit(Bend + Stored * 5% of the upper bone's length) * PoleDistance
-	URigVMNode* LastBackward = SetControls;
-	Column = 1200.0;
-	for (const FLimb& Limb : Limbs)
+	// Backwards Solve: every control goes where its bone is. It never looks at the switches (a layered rig still has the last frame's values
+	// in them here); what the Forward Solve needs for a switch's other position is left in the anchor nulls.
 	{
-		const double Y = 1700.0;
-		URigVMNode* GetA = GetItem(Bones[Limb.A].Name, ERigElementType::Bone, FVector2D(Column, Y), Limb.Name + TEXT(": ") + Bones[Limb.A].Name.ToString());
-		URigVMNode* GetB = GetItem(Bones[Limb.B].Name, ERigElementType::Bone, FVector2D(Column, Y + 150.0), Limb.Name + TEXT(": ") + Bones[Limb.B].Name.ToString());
-		URigVMNode* GetC = GetItem(Bones[Limb.C].Name, ERigElementType::Bone, FVector2D(Column, Y + 300.0), Limb.Name + TEXT(": ") + Bones[Limb.C].Name.ToString());
+		Graph.Begin(Graph.Add(FRigUnit_InverseExecution::StaticStruct(), FVector2D(0.0, -1100.0)), FVector2D(350.0, -1100.0));
+		Graph.Follow(TEXT("Body, chest and neck controls from their bones"), Backward1);
+		TArray<FFollow> ToAnchors;
+		for (const FLimbRig& Parts : LimbRigs)
+		{
+			if (!Parts.Limb.bLeg)
+			{
+				Graph.MixedSpace(Parts.Space, BoneKey(Bones[Parts.Limb.A].Parent), BodyControl);
+				ToAnchors.Add({ Parts.Anchor, Parts.Space });
+			}
+		}
+		if (Head.IKSpace.IsValid())
+		{
+			Graph.MixedSpace(Head.IKSpace, ChestSpace, BodyControl);
+		}
+		Graph.Follow(TEXT("Anchors"), ToAnchors);
+		Graph.Follow(TEXT("Head, limb and finger controls from their bones"), Backward2);
+	}
 
-		// The IK target on the hand or foot, without the bone's rest orientation (the target is lined up with the world).
-		URigVMNode* TargetFromEnd = Graph.Add(FRigVMFunction_MathTransformMul::StaticStruct(), FVector2D(Column + 300.0, Y - 300.0));
-		Graph.Set(TargetFromEnd, TEXT("A"), TransformText(FTransform(Limb.RestRotation.Inverse())));
-		Graph.Link(GetC, TEXT("Transform"), TargetFromEnd, TEXT("B"));
-		URigVMNode* SetTarget = Graph.Add(FRigUnit_SetTransform::StaticStruct(), FVector2D(Column + 600.0, 1400.0), Limb.Name + TEXT(": IK target from bones"));
-		Graph.Set(SetTarget, TEXT("Item"), KeyText(Limb.IKControl, ERigElementType::Control));
-		Graph.Set(SetTarget, TEXT("Space"), Global);
-		Graph.Link(TargetFromEnd, TEXT("Result"), SetTarget, TEXT("Value"));
-		Graph.Exec(LastBackward, SetTarget);
-		LastBackward = SetTarget;
+	// Forward Solve: the FK controls pose the bones, then each IK corrects that pose by how far its controls were moved away from it. IK
+	// controls that were not keyed sit exactly on the FK pose and change nothing, so as a layer the rig gives the animation back exactly.
+	Graph.Begin(ForwardEvent, FVector2D(350.0, 0.0));
+	Graph.Follow(TEXT("Root and pelvis"), ForwardBody);
+	if (SpineIK.Chest.IsValid())
+	{
+		// The first spine bone starts at hips_ctrl and points at the next joint, so turning the hips leaves the back where it is.
+		Graph.Block(TEXT("First spine bone: from the hips to the next joint"), 1500.0, 700.0);
+		const FRigElementKey First = BoneKey(SpineBones[0]);
+		const FRigElementKey Second = BoneKey(SpineBones[1]);
+		URigVMNode* GetFirst = Graph.Get(First, Graph.At(0.0, 100.0));
+		URigVMNode* GetSecond = Graph.Get(Second, Graph.At(0.0, 250.0));
+		URigVMNode* Wanted = Graph.Project(Second, SpineControls[0], Graph.At(0.0, 400.0));
+		URigVMNode* Now = Graph.Sub(Graph.At(350.0, 200.0), GetSecond, Location, GetFirst, Location);
+		URigVMNode* Then = Graph.Sub(Graph.At(350.0, 400.0), Wanted, Location, GetFirst, Location);
+		URigVMNode* Swing = Graph.Op(FRigVMFunction_MathQuaternionFromTwoVectors::StaticStruct(), Graph.At(600.0, 300.0), Now, Result, Then, Result);
+		URigVMNode* Turned = Graph.Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), Graph.At(850.0, 200.0), Swing, Result, GetFirst, Rotation);
+		Graph.SetRotationOf(First, Graph.At(1150.0, 0.0), Turned, Result, nullptr, FString());
+		Graph.Cursor.X += 1600.0;
+	}
+	Graph.Follow(TEXT("Spine FK"), ForwardSpine);
+	if (SpineIK.Chest.IsValid())
+	{
+		TArray<FRigElementKey> Chain;
+		TArray<double> Along;
+		double Total = 0.0;
+		for (int32 Index = 0; Index < SpineBones.Num(); ++Index)
+		{
+			Total += Index > 0 ? (At(SpineBones[Index]) - At(SpineBones[Index - 1])).Size() : 0.0;
+			Chain.Add(BoneKey(SpineBones[Index]));
+			Along.Add(Total);
+		}
+		for (double& Value : Along)
+		{
+			Value /= FMath::Max(Total, UE_KINDA_SMALL_NUMBER);
+		}
+		const FRigElementKey Top = Chain.Last();
+		URigVMNode* Hips = Graph.Get(HipsControl, Graph.At(-100.0, 1900.0));
+		URigVMNode* HipsRest = Graph.Get(SpineIK.HipsAnchor, Graph.At(-100.0, 2050.0));
+		URigVMNode* HipsTangent = Graph.Get(SpineIK.HipsTangent, Graph.At(-100.0, 2200.0));
+		URigVMNode* HipsTangentRest = Graph.Project(SpineIK.HipsTangent, SpineIK.HipsAnchor, Graph.At(-100.0, 2350.0));
+		URigVMNode* ChestTangent = Graph.Get(SpineIK.ChestTangent, Graph.At(-100.0, 2500.0));
+		URigVMNode* ChestTangentRest = Graph.Project(SpineIK.ChestTangent, Top, Graph.At(-100.0, 2650.0));
+		URigVMNode* Chest = Graph.Get(SpineIK.Chest, Graph.At(-100.0, 2800.0));
+		URigVMNode* ChestRest = Graph.Project(SpineIK.Chest, Top, Graph.At(-100.0, 2950.0));
+		URigVMNode* HipsMoved = Graph.Sub(Graph.At(250.0, 1950.0), Hips, Location, HipsRest, Location);
+		TArray<FSolve::FHandle> Handles;
+		Handles.Add({ HipsMoved, [](double U) { return (1.0 - U) * (1.0 - U) * (1.0 - U); } });
+		Handles.Add({ Graph.Sub(Graph.At(250.0, 2250.0), HipsTangent, Location, HipsTangentRest, Location), [](double U) { return 3.0 * U * (1.0 - U) * (1.0 - U); } });
+		Handles.Add({ Graph.Sub(Graph.At(250.0, 2550.0), ChestTangent, Location, ChestTangentRest, Location), [](double U) { return 3.0 * U * U * (1.0 - U); } });
+		Handles.Add({ Graph.Sub(Graph.At(250.0, 2850.0), Chest, Location, ChestRest, Location), [](double U) { return U * U * U; } });
+		URigVMNode* RestInverse = Graph.Add(FRigVMFunction_MathQuaternionInverse::StaticStruct(), Graph.At(250.0, 3000.0));
+		Graph.Link(ChestRest, Rotation, RestInverse, TEXT("Value"));
+		URigVMNode* ChestTurn = Graph.Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), Graph.At(450.0, 3000.0), Chest, Rotation, RestInverse, Result);
+		Graph.Curve(TEXT("Spine IK"), Chain, Along, Handles, HipsMoved, ChestTurn, SpineIK.Stretch, Graph.SwitchWeight(SpineIK.Switch, Graph.At(0.0, 200.0)));
+	}
+	Graph.Follow(TEXT("Clavicles and neck"), ForwardChest);
+	for (const FLimbRig& Parts : LimbRigs)
+	{
+		if (!Parts.Limb.bLeg)
+		{
+			Graph.MixedSpace(Parts.Space, BoneKey(Bones[Parts.Limb.A].Parent), BodyControl, Parts.Local, Parts.Anchor);
+		}
+	}
+	if (Head.Control.IsValid())
+	{
+		// "local" on: the head goes with the neck. Off: it goes with the body, starting from where the animation has it.
+		const FRigElementKey Neck = BoneKey(Bones[Body.Head].Parent);
+		Graph.Block(Head.Space.Name.ToString(), 1300.0, 700.0);
+		URigVMNode* OnNeck = Graph.Project(Head.Space, Neck, Graph.At(0.0, 100.0));
+		URigVMNode* OnBody = Graph.Get(Head.Anchor, Graph.At(0.0, 300.0));
+		URigVMNode* Mix = Graph.Slerp(Graph.At(620.0, 300.0), OnBody, Rotation, OnNeck, Rotation);
+		Graph.Link(Graph.SwitchWeight(Head.Local, Graph.At(200.0, 500.0)), Result, Mix, TEXT("T"));
+		URigVMNode* SetSpace = Graph.SetTransformOf(Head.Space, Graph.At(900.0, 0.0), nullptr, FString());
+		Graph.Link(OnNeck, Location, SetSpace, TEXT("Value.Translation"));
+		Graph.Link(OnNeck, TEXT("Transform.Scale3D"), SetSpace, TEXT("Value.Scale3D"));
+		Graph.Link(Mix, Result, SetSpace, TEXT("Value.Rotation"));
+		Graph.Cursor.X += 1400.0;
+	}
+	if (Head.IKSpace.IsValid())
+	{
+		Graph.MixedSpace(Head.IKSpace, ChestSpace, BodyControl);
+	}
+	Graph.Follow(TEXT("Head, arm and leg FK"), ForwardLimbs);
+	if (Head.IKControl.IsValid())
+	{
+		TArray<FRigElementKey> Chain;
+		TArray<double> Along;
+		double Total = 0.0;
+		TArray<int32> Joints = Body.Neck;
+		Joints.Add(Body.Head);
+		for (int32 Index = 0; Index < Joints.Num(); ++Index)
+		{
+			Total += Index > 0 ? (At(Joints[Index]) - At(Joints[Index - 1])).Size() : 0.0;
+			Chain.Add(BoneKey(Joints[Index]));
+			Along.Add(Total);
+		}
+		for (double& Value : Along)
+		{
+			Value /= FMath::Max(Total, UE_KINDA_SMALL_NUMBER);
+		}
+		URigVMNode* Target = Graph.Get(Head.IKControl, Graph.At(-100.0, 1900.0));
+		URigVMNode* TargetRest = Graph.Project(Head.IKControl, Chain.Last(), Graph.At(-100.0, 2050.0));
+		URigVMNode* Mid = Graph.Get(Head.Mid, Graph.At(-100.0, 2200.0));
+		URigVMNode* MidRest = Graph.Project(Head.Mid, Chain.Last(), Graph.At(-100.0, 2350.0));
+		TArray<FSolve::FHandle> Handles;
+		Handles.Add({ Graph.Sub(Graph.At(250.0, 2250.0), Mid, Location, MidRest, Location), [](double U) { return 2.0 * U * (1.0 - U); } });
+		Handles.Add({ Graph.Sub(Graph.At(250.0, 1950.0), Target, Location, TargetRest, Location), [](double U) { return U * U; } });
+		URigVMNode* RestInverse = Graph.Add(FRigVMFunction_MathQuaternionInverse::StaticStruct(), Graph.At(250.0, 2100.0));
+		Graph.Link(TargetRest, Rotation, RestInverse, TEXT("Value"));
+		URigVMNode* Turn = Graph.Op(FRigVMFunction_MathQuaternionMul::StaticStruct(), Graph.At(450.0, 2100.0), Target, Rotation, RestInverse, Result);
+		Graph.Curve(TEXT("Neck IK"), Chain, Along, Handles, nullptr, Turn, Head.Stretch, Graph.SwitchWeight(Head.Switch, Graph.At(0.0, 200.0)));
+	}
+	for (const FLimbRig& Parts : LimbRigs)
+	{
+		AddFootRoll(Graph, Parts);
+		AddLimbIK(Graph, Parts, Bones);
+	}
+	Graph.Follow(TEXT("Fingers, toes and the other bones"), ForwardExtras);
 
-		URigVMNode* AB = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 300.0, Y), GetB, Position, GetA, Position);
-		URigVMNode* AC = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 300.0, Y + 150.0), GetC, Position, GetA, Position);
-		URigVMNode* ACUnit = Graph.Add(FRigVMFunction_MathVectorUnit::StaticStruct(), FVector2D(Column + 500.0, Y + 150.0));
-		Graph.Link(AC, TEXT("Result"), ACUnit, TEXT("Value"));
-		URigVMNode* Along = Math(FRigVMFunction_MathVectorDot::StaticStruct(), FVector2D(Column + 700.0, Y), AB, TEXT("Result"), ACUnit, TEXT("Result"));
-		URigVMNode* AlongVector = Graph.Add(FRigVMFunction_MathVectorScale::StaticStruct(), FVector2D(Column + 900.0, Y + 100.0));
-		Graph.Link(ACUnit, TEXT("Result"), AlongVector, TEXT("Value"));
-		Graph.Link(Along, TEXT("Result"), AlongVector, TEXT("Factor"));
-		URigVMNode* Bend = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 1100.0, Y), AB, TEXT("Result"), AlongVector, TEXT("Result"));
+	// Which controls show: a limb's FK or IK ones by its switch, and none at all with ShowBodyControls off.
+	{
+		Graph.Block(TEXT("Control visibility"), 800.0 + (LimbRigs.Num() + 2) * 1300.0, 700.0);
+		URigVMNode* ShowAll = Graph.Switch(ShowSwitch, Graph.At(0.0, 450.0));
+		TArray<FRigElementKey> Always = AlwaysShown;
+		const auto ShowByMode = [&Graph, ShowAll, &Result](FName Switch, const TArray<FRigElementKey>& FK, const TArray<FRigElementKey>& IK)
+		{
+			URigVMNode* Mode = Graph.Switch(Switch, Graph.At(0.0, 250.0));
+			URigVMNode* Not = Graph.Add(FRigVMFunction_MathBoolNot::StaticStruct(), Graph.At(250.0, 350.0));
+			Graph.Link(Mode, TEXT("BoolValue"), Not, TEXT("Value"));
+			URigVMNode* ShowFK = Graph.Op(FRigVMFunction_MathBoolAnd::StaticStruct(), Graph.At(450.0, 350.0), Not, Result, ShowAll, TEXT("BoolValue"));
+			URigVMNode* ShowIK = Graph.Op(FRigVMFunction_MathBoolAnd::StaticStruct(), Graph.At(450.0, 250.0), Mode, TEXT("BoolValue"), ShowAll, TEXT("BoolValue"));
+			Graph.Show(FK, ShowFK, Result);
+			Graph.Show(IK, ShowIK, Result);
+		};
+		if (SpineIK.Chest.IsValid())
+		{
+			ShowByMode(SpineIK.Switch, SpineControls, { SpineIK.HipsTangent, SpineIK.Chest, SpineIK.ChestTangent });
+		}
+		else
+		{
+			Always.Append(SpineControls);
+		}
+		if (Head.IKControl.IsValid())
+		{
+			ShowByMode(Head.Switch, Head.FKControls, { Head.IKControl });
+		}
+		else
+		{
+			Always.Append(Head.FKControls);
+		}
+		for (const FLimbRig& Parts : LimbRigs)
+		{
+			ShowByMode(Parts.Switch, Parts.FKControls, Parts.IKControls);
+		}
+		Always.RemoveAll([&GlobalControl](const FRigElementKey& Key) { return Key == GlobalControl; }); // ShowBodyControls is on it
+		Graph.Show(Always, ShowAll, TEXT("BoolValue"));
+	}
 
-		URigVMNode* Normal = Math(FRigVMFunction_MathVectorCross::StaticStruct(), FVector2D(Column + 500.0, Y + 300.0), AB, TEXT("Result"), AC, TEXT("Result"));
-		URigVMNode* Stored = Graph.Add(FRigVMFunction_MathQuaternionRotateVector::StaticStruct(), FVector2D(Column + 300.0, Y + 450.0));
-		Graph.Link(GetB, Rotation, Stored, TEXT("Transform"));
-		Graph.Set(Stored, TEXT("Vector"), VectorText(Limb.PoleDirectionInB));
-		URigVMNode* OffPlane = Math(FRigVMFunction_MathVectorDot::StaticStruct(), FVector2D(Column + 700.0, Y + 450.0), Stored, TEXT("Result"), Normal, TEXT("Result"));
-		URigVMNode* NormalSquared = Math(FRigVMFunction_MathVectorDot::StaticStruct(), FVector2D(Column + 700.0, Y + 300.0), Normal, TEXT("Result"), Normal, TEXT("Result"));
-		URigVMNode* Safe = Graph.Add(FRigVMFunction_MathFloatMax::StaticStruct(), FVector2D(Column + 900.0, Y + 300.0));
-		Graph.Link(NormalSquared, TEXT("Result"), Safe, TEXT("A"));
-		Graph.Set(Safe, TEXT("B"), TEXT("0.0001"));
-		URigVMNode* Ratio = Math(FRigVMFunction_MathFloatDiv::StaticStruct(), FVector2D(Column + 1100.0, Y + 400.0), OffPlane, TEXT("Result"), Safe, TEXT("Result"));
-		URigVMNode* Correction = Graph.Add(FRigVMFunction_MathVectorScale::StaticStruct(), FVector2D(Column + 1300.0, Y + 350.0));
-		Graph.Link(Normal, TEXT("Result"), Correction, TEXT("Value"));
-		Graph.Link(Ratio, TEXT("Result"), Correction, TEXT("Factor"));
-		URigVMNode* InPlane = Math(FRigVMFunction_MathVectorSub::StaticStruct(), FVector2D(Column + 1500.0, Y + 400.0), Stored, TEXT("Result"), Correction, TEXT("Result"));
-		URigVMNode* Small = Graph.Add(FRigVMFunction_MathVectorScale::StaticStruct(), FVector2D(Column + 1700.0, Y + 300.0));
-		Graph.Link(InPlane, TEXT("Result"), Small, TEXT("Value"));
-		Graph.Set(Small, TEXT("Factor"), FString::Printf(TEXT("%.9g"), Limb.LengthA * 0.05));
-
-		URigVMNode* PoleDirection = Math(FRigVMFunction_MathVectorAdd::StaticStruct(), FVector2D(Column + 1900.0, Y + 100.0), Bend, TEXT("Result"), Small, TEXT("Result"));
-		URigVMNode* DirectionUnit = Graph.Add(FRigVMFunction_MathVectorUnit::StaticStruct(), FVector2D(Column + 2100.0, Y + 100.0));
-		Graph.Link(PoleDirection, TEXT("Result"), DirectionUnit, TEXT("Value"));
-		URigVMNode* Offset = Graph.Add(FRigVMFunction_MathVectorScale::StaticStruct(), FVector2D(Column + 2300.0, Y + 100.0));
-		Graph.Link(DirectionUnit, TEXT("Result"), Offset, TEXT("Value"));
-		Graph.Set(Offset, TEXT("Factor"), FString::Printf(TEXT("%.9g"), Limb.PoleDistance));
-		URigVMNode* Pole = Math(FRigVMFunction_MathVectorAdd::StaticStruct(), FVector2D(Column + 2500.0, Y + 100.0), GetB, Position, Offset, TEXT("Result"));
-
-		URigVMNode* SetPole = Graph.Add(FRigUnit_SetTranslation::StaticStruct(), FVector2D(Column + 2700.0, 1400.0), Limb.Name + TEXT(": pole from bones"));
-		Graph.Set(SetPole, TEXT("Item"), KeyText(Limb.PoleControl, ERigElementType::Control));
-		Graph.Set(SetPole, TEXT("Space"), Global);
-		Graph.Link(Pole, TEXT("Result"), SetPole, TEXT("Value"));
-		Graph.Exec(LastBackward, SetPole);
-		LastBackward = SetPole;
-		Column += 3000.0;
+	// The anchors go back to their initial place for rigs that are not layered, where the Backwards Solve only runs while baking.
+	if (!Anchors.IsEmpty())
+	{
+		Graph.Cursor.X += 200.0;
+		Graph.Block(TEXT("Reset the anchors"), 1100.0, 450.0);
+		URigVMNode* Loop = Graph.ForEach(Anchors, Graph.At(0.0, 0.0));
+		URigVMNode* Initial = Graph.Add(FRigUnit_GetTransform::StaticStruct(), Graph.At(300.0, 150.0));
+		Graph.Link(Loop, TEXT("Element"), Initial, TEXT("Item"));
+		Graph.Set(Initial, TEXT("Space"), TEXT("LocalSpace"));
+		Graph.Set(Initial, TEXT("bInitial"), TEXT("True"));
+		URigVMNode* Reset = Graph.Add(FRigUnit_SetTransform::StaticStruct(), Graph.At(700.0, 0.0));
+		Graph.Link(Loop, TEXT("Element"), Reset, TEXT("Item"));
+		Graph.Link(Initial, TEXT("Transform"), Reset, TEXT("Value"));
+		Graph.Set(Reset, TEXT("Space"), TEXT("LocalSpace"));
+		Graph.Then(Reset);
+		Graph.EndLoop(Loop);
 	}
 
 	if (!Graph.FirstError.IsEmpty())
@@ -1025,6 +2173,10 @@ UObject* AnimBenchRigBuilder::CreateControlRig(USkeletalMesh& Mesh, const FStrin
 		FText GroupsError;
 		if (UAnimBenchControlGroups* Groups = AnimBenchControlGroups::FindOrCreateGroupsAsset(MakeRigReference(RigAsset).ToSoftObjectPath(), FSoftObjectPath(), GroupsError))
 		{
+			if (OutReport.bReplaced)
+			{
+				AnimBenchControlGroups::UpdateForRebuiltRig(*Groups, Controls);
+			}
 			OutReport.NumStarterGroups = AnimBenchControlGroups::AddStarterGroups(*Groups, Controls);
 		}
 		else

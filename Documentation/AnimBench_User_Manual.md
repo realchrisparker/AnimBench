@@ -137,22 +137,31 @@ A Save dialog asks where to put it. The default is `CR_<name>` next to the skele
 
 What the rig has:
 
-- **FK:** a control for every bone the mesh skins, named `<bone>_ctrl`, except helper bones (the same ones the Basic FK rig hides, see below).
-  - Colours: left side blue, right side red, middle yellow.
-  - The root is a large circle on the ground; the pelvis is a box.
-- **IK on each arm and leg it finds.** It looks for hand and foot bones by name (`hand_l`, `LeftHand`, `foot_r`, `R_Foot` and similar) and the two bones above each. Each limb gets:
-  - `<hand or foot>_ik_ctrl`: the IK target, lined up with the world.
-  - `<elbow or knee>_pole_ctrl`: where the elbow or knee points.
-  - A switch, which is 0 until you key it:
-    - **Legs start on IK**: key `leg_l_fk` to 1 to put a leg on FK.
-    - **Arms start on FK**: key `arm_l_ik` to 1 to put an arm on IK.
-    - Values in between blend.
-    - (Keys on AnimBench's layer add to a control's value, which is why a switch counts from 0.)
+The controls are the ones of the Unreal mannequin's own rig (`CR_Mannequin_Body`): the same names, shapes, colors and places, sized to your character. Left side blue, right side red, middle yellow and orange.
+
+- **The whole character:**
+  - `global_ctrl` (the hexagon on the ground) moves everything.
+  - `root_ctrl` (the arrow) moves the root bone only.
+  - `body_offset_ctrl` (the square) moves the body over the root.
+- **Body:**
+  - `body_ctrl` moves the hips and back together. `hips_ctrl` turns the hips and leaves the back where it is.
+  - `spine_01_ctrl` and up bend the back. With `spine_fk_ik_switch` on (under `hips_ctrl`), `chest_ctrl` and two tangent controls bend it as a curve instead.
+  - The neck and head work the same way, with `neck_fk_ik_switch` and `head_ik_ctrl`.
+- **Arms and legs:** FK controls (`upperarm_l_fk_ctrl`, `calf_r_fk_ctrl`...), an IK target (`hand_l_ik_ctrl`, `foot_l_ik_ctrl`) and a pole for the elbow or knee (`arm_l_pv_ik_ctrl`, `leg_l_pv_ik_ctrl`).
+  - The switches are under `global_ctrl`: `arm_l_fk_ik_switch`, `leg_l_fk_ik_switch` and the same for the right. On is IK. **Legs start on IK, arms on FK.** Only the controls in use show.
+  - **Stretch** (under the IK target) lets the limb get longer to reach its target. **Softness** (0 to 2) eases it out before it is straight.
+  - **local** (under the upper arm's FK control) makes the arm turn with the shoulder. The head has one too, on from the start: off, the head keeps its angle when the neck turns.
+- **Feet:** turn `foot_roll_l_ctrl` about its Z to roll a planted foot: back over the heel one way, up over the ball and then the toe tip the other way. `heel_l_ctrl`, `tip_l_ctrl` and `foot_bk1_l_ctrl` turn the foot about the heel, toe tip and ball by hand; `ball_l_ik_ctrl` turns the toes.
+- **Fingers, toes and everything else the mesh skins** (a tail, hair, a jaw): an FK control per bone, named `<bone>_ctrl`. Helper bones (the same ones the Basic FK rig hides, see below) get none.
+- **ShowBodyControls** (under `global_ctrl`) hides all other controls.
+- **A Construction Event**, which puts the controls on the bones of the mesh the rig is used with. A rig made for one character fits the others on its skeleton (made for Manny, it fits Quinn).
 - **Control Groups:** the starter groups (Left Arm, Right Leg, Left Fingers and so on) for the new rig, ready in the Control Groups panel (see [Control Groups](#control-groups)).
 - **A Forward Solve and a Backwards Solve**, so it works as AnimBench's layer. With no keys, the animation underneath comes through exactly, IK limbs included.
 - **Only Epic's own nodes.** The rig works without AnimBench: open it in the Control Rig editor to change or add to it, or use it in a Level Sequence.
 
-A skeleton whose hands and feet are not named that way gets FK controls only; the message after Create says which limbs got IK. The IK is a plain two-bone IK: it does not stretch, and there is no foot roll.
+AnimBench finds the body by bone names: hands and feet (`hand_l`, `LeftHand`, `foot_r`, `R_Foot` and similar) and the two bones above each, the pelvis or hips, the spine, neck and head. What it does not find gets plain FK controls; the message after Create says which limbs got IK.
+
+**Rigs made before this version** had other control names (`pelvis_ctrl`, `calf_l_pole_ctrl`, `leg_l_fk`...). They keep working as they are. Rebuilding one in place gives it the new controls, so keys on controls whose names changed are lost: make a new rig instead if you still need them.
 
 ### Helper controls (Basic FK rig)
 
@@ -223,7 +232,7 @@ The **Control Groups** panel is a tab beside the Pose Library. Each group is a c
   - **Root**, **Torso** and **Head**;
   - **Left Arm** and **Right Arm**;
   - **Left Fingers** and **Right Fingers**, and **Hands**: both hands' fingers;
-  - **Left Leg** and **Right Leg**, **Legs**: both legs from the thigh down (the lower body, below Torso), and **Feet**: both feet (foot, ankle, ball and toe controls, without the thighs, calves and knees).
+  - **Left Leg** and **Right Leg**, **Legs**: both legs from the thigh down (the lower body, below Torso), and **Feet**: both feet (foot, heel, ankle, ball and toe controls, without the thighs, calves and knees).
 
   Hands, Legs and Feet share their controls with the one-side groups, so for example a foot control is in Left Leg, Legs and Feet.
 
@@ -449,7 +458,7 @@ In the **Details** panel, under **Character**, click **Add Second Character**. T
 
 Each character can have its own mesh and rig; the two can even use different skeletons. Changing a mesh or rig works as it does for one character, with the same questions before keys are lost. Everything here is undoable.
 
-**How it stays lined up.** Each character's mesh stays at the world origin (Control Rig draws its controls correctly only there), and the second character's placement lives in its root bone: in its animation clips' root offset, or in keys on its rig's top control (root_CONTROL on the Basic FK rig, global_ctrl on CR_Mannequin_Body). So the controls are drawn right on each mesh, and the exported root bone carries the offset from the shared origin. Changing Start Location or Start Yaw moves the character with all its keys and clips.
+**How it stays lined up.** Each character's mesh stays at the world origin (Control Rig draws its controls correctly only there), and the second character's placement lives in its root bone: in its animation clips' root offset, or in keys on its rig's top control (root_CONTROL on the Basic FK rig, global_ctrl on CR_Mannequin_Body and on rigs made by Create Control Rig). So the controls are drawn right on each mesh, and the exported root bone carries the offset from the shared origin. Changing Start Location or Start Yaw moves the character with all its keys and clips.
 
 ### Working with two characters
 
@@ -470,7 +479,7 @@ Each character can have its own mesh and rig; the two can even use different ske
 3. Click **Match**. A message says what was matched.
 
 - **On the Basic FK rig** a bone can't move away from its parent without stretching, so Match bends the two bones above it to reach, in the plane they bend in now: the upper arm and forearm for a hand, the thigh and calf for a foot. The root and the pelvis move to the target instead.
-- **On other rigs** the control itself is put on the target, so pick an IK control for a hand or a foot (`hand_r_ik_ctrl` on CR_Mannequin_Body). CR_Mannequin_Body's arms are in FK until their switch is keyed to IK (`arm_r_fk_ik_switch` under the Victim's rig track); until then Match says the control did not get there.
+- **On other rigs** the control itself is put on the target, so pick an IK control for a hand or a foot (`hand_r_ik_ctrl` on CR_Mannequin_Body and on rigs made by Create Control Rig). Their arms are in FK until their switch is keyed to IK (`arm_r_fk_ik_switch` under the Victim's rig track); until then Match says the control did not get there.
 - **Out of reach:** the limb reaches as far as it goes without stretching, and the message says how far away it still is. Move the characters closer, or move the body first (match the pelvis), then the hand.
 - The small menu next to Match has **Match Rotation Too** (also turn the control the way the target is turned; off, only its location is matched) and **Keep Matched Over the Selection Range**. That keys the match on every frame of the timeline's selection range (in the timeline press **I** on the first frame and **O** on the last), so the contact holds while both characters move: a hand stays on a shoulder through a walk.
 

@@ -107,4 +107,10 @@ namespace AnimBenchControlGroups
 	 * in OutSkipped. Call Modify first when it should be undoable. Returns how many were added.
 	 */
 	ANIMBENCHAUTHORING_API int32 AddStarterGroups(UAnimBenchControlGroups& Asset, const TArray<FControlInfo>& Controls, TArray<FString>* OutSkipped = nullptr);
+
+	/**
+	 * After Create Control Rig rebuilt a rig whose controls had other names: takes the controls that are gone out of the groups, fills the
+	 * starter groups that lost some with the new ones, and removes groups left empty.
+	 */
+	ANIMBENCHAUTHORING_API void UpdateForRebuiltRig(UAnimBenchControlGroups& Asset, const TArray<FControlInfo>& Controls);
 }

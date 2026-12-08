@@ -367,9 +367,10 @@ FName FAnimBenchToolkit::FindRootControl(UControlRig& ControlRig) const
 		const FName Name = UFKControlRig::GetControlName(FName(*Root), ERigElementType::Bone);
 		return Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control)) ? Name : NAME_None;
 	}
-	for (const TCHAR* Suffix : { TEXT("_ctrl"), TEXT("_fk_ctrl"), TEXT("_CONTROL"), TEXT("_ctl") })
+	// Create Control Rig calls it root_ctrl whatever the bone's name is.
+	for (const FString& Candidate : { Root + TEXT("_ctrl"), Root + TEXT("_fk_ctrl"), Root + TEXT("_CONTROL"), Root + TEXT("_ctl"), FString(TEXT("root_ctrl")) })
 	{
-		const FName Name(*(Root + Suffix));
+		const FName Name(*Candidate);
 		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
 		if (Control && AnimBenchToolkitPrivate::IsTransformControl(*Control) && Control->Settings.IsAnimatable())
 		{

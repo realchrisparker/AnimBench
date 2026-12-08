@@ -115,14 +115,14 @@ namespace AnimBenchControlGroups
 
 		/**
 		 * The body part and side of a control, from the words of its name. The first word that names a part decides it. bOutFoot: a leg
-		 * control of the foot itself (foot, ankle, ball, toe), not of the thigh, calf or knee.
+		 * control of the foot itself (foot, heel, ankle, ball, toe), not of the thigh, calf or knee.
 		 */
 		void Classify(const FString& Name, EPart& OutPart, ESide& OutSide, bool& bOutFoot)
 		{
-			static const TSet<FString> FootWords = { TEXT("foot"), TEXT("ankle"), TEXT("ball"), TEXT("toe"), TEXT("toes"), TEXT("toebase") };
+			static const TSet<FString> FootWords = { TEXT("foot"), TEXT("heel"), TEXT("ankle"), TEXT("ball"), TEXT("toe"), TEXT("toes"), TEXT("toebase") };
 			static const TSet<FString> FingerWords = { TEXT("thumb"), TEXT("index"), TEXT("middle"), TEXT("ring"), TEXT("pinky"), TEXT("finger"), TEXT("fingers"), TEXT("metacarpal") };
 			static const TSet<FString> HeadWords = { TEXT("neck"), TEXT("head") };
-			static const TSet<FString> LegWords = { TEXT("thigh"), TEXT("upleg"), TEXT("calf"), TEXT("leg"), TEXT("knee"), TEXT("shin"), TEXT("foot"), TEXT("ankle"), TEXT("ball"), TEXT("toe"), TEXT("toes"), TEXT("toebase") };
+			static const TSet<FString> LegWords = { TEXT("thigh"), TEXT("upleg"), TEXT("calf"), TEXT("leg"), TEXT("knee"), TEXT("shin"), TEXT("foot"), TEXT("heel"), TEXT("ankle"), TEXT("ball"), TEXT("toe"), TEXT("toes"), TEXT("toebase") };
 			static const TSet<FString> ArmWords = { TEXT("clavicle"), TEXT("shoulder"), TEXT("upperarm"), TEXT("arm"), TEXT("lowerarm"), TEXT("forearm"), TEXT("elbow"), TEXT("hand"), TEXT("wrist") };
 			static const TSet<FString> TorsoWords = { TEXT("pelvis"), TEXT("hips"), TEXT("spine"), TEXT("chest"), TEXT("body"), TEXT("torso") };
 			static const TSet<FString> RootWords = { TEXT("root"), TEXT("global"), TEXT("world") };
@@ -151,6 +151,13 @@ namespace AnimBenchControlGroups
 			// Fingers before arms (Mixamo's LeftHandIndex1 has "hand" in it too), legs and arms before the torso and the root
 			// (ik_foot_root is a foot helper, not the root).
 			OutPart = EPart::None;
+			// The toe tip pivot of a foot (tip_l_ctrl). Elsewhere in a name, "tip" is the end of anything (hair_tip_l).
+			if (!Words.IsEmpty() && Words[0] == TEXT("tip"))
+			{
+				OutPart = EPart::Leg;
+				bOutFoot = true;
+				return;
+			}
 			for (const TSet<FString>* Set : { &FingerWords, &HeadWords, &LegWords, &ArmWords })
 			{
 				for (const FString& Word : Words)
@@ -389,5 +396,36 @@ namespace AnimBenchControlGroups
 			Asset.MarkPackageDirty();
 		}
 		return Added;
+	}
+
+	void UpdateForRebuiltRig(UAnimBenchControlGroups& Asset, const TArray<FControlInfo>& Controls)
+	{
+		TSet<FName> Names;
+		for (const FControlInfo& Control : Controls)
+		{
+			Names.Add(Control.Name);
+		}
+		const TArray<FAnimBenchControlGroup> Starters = MakeStarterGroups(Controls);
+		bool bChanged = false;
+		for (FAnimBenchControlGroup& Group : Asset.Groups)
+		{
+			if (Group.Controls.RemoveAll([&Names](const FName& Name) { return !Names.Contains(Name); }) == 0)
+			{
+				continue;
+			}
+			bChanged = true;
+			if (const FAnimBenchControlGroup* Starter = Starters.FindByPredicate([&Group](const FAnimBenchControlGroup& Other) { return Other.Name.Equals(Group.Name, ESearchCase::IgnoreCase); }))
+			{
+				for (const FName& Name : Starter->Controls)
+				{
+					Group.Controls.AddUnique(Name);
+				}
+			}
+		}
+		if (bChanged)
+		{
+			Asset.Groups.RemoveAll([](const FAnimBenchControlGroup& Group) { return Group.Controls.IsEmpty(); });
+			Asset.MarkPackageDirty();
+		}
 	}
 }

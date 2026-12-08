@@ -11,7 +11,7 @@ class USkeleton;
 /** What Create Control Rig made. */
 struct FAnimBenchRigBuildReport
 {
-	/** FK controls, one per bone that is not a helper bone. */
+	/** FK controls: how many bones have a control of their own. */
 	int32 NumFKControls = 0;
 	/** The arms and legs that got IK, for example "arm_l (upperarm_l > lowerarm_l > hand_l)". */
 	TArray<FString> IKLimbs;
@@ -28,9 +28,12 @@ struct FAnimBenchRigBuildReport
  * Create Control Rig (issue #40): builds a Control Rig asset for a skeleton that has none, made to be used as AnimBench's layer.
  *
  * The rig has:
- * - an FK control per bone the mesh skins, except helper bones (Project Settings > AnimBench > Helper Bone Patterns, and bones the mesh
- *   does not skin, when they have only helper bones below them);
- * - IK for each arm and leg it finds (a hand or foot control, a pole control for the elbow or knee, and an IK switch, on for legs);
+ * - the controls of the Unreal mannequin's own rig (CR_Mannequin_Body), with its names, parents, shapes, colors and places: global_ctrl on
+ *   top, root, body, hips, spine, neck and head, and FK and IK arms and legs with a foot roll; sized to the character, and only for the
+ *   parts its skeleton has (found by bone name);
+ * - an FK control for every other bone the mesh skins (fingers, toes, a tail), except helper bones (Project Settings > AnimBench > Helper
+ *   Bone Patterns, and bones the mesh does not skin, when they have only helper bones below them);
+ * - a Construction Event, which puts the controls on the bones of the mesh the rig is used with;
  * - a Forward Solve (the controls drive the bones) and a Backwards Solve (the bones drive the controls), so it can sit as a layer over an
  *   animation and reproduce it exactly while it has no keys;
  * - the starter Control Groups (arms, legs, fingers...; issue #42) in its AnimBench Control Groups asset.

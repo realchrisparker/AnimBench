@@ -185,7 +185,10 @@ def create_rig_check():
     names = groups()
     R.check("Create Control Rig made the starter groups for it", names == STARTERS, str(names))
     arm = members("Left Arm")
-    R.check("...Left Arm has the IK hand, the pole and the switch", any("hand_l_ik" in c for c in arm) and any("pole" in c for c in arm) and "arm_l_ik" in arm, str(arm))
+    R.check("...Left Arm has the IK hand, the pole and the switch", any("hand_l_ik" in c for c in arm) and "arm_l_pv_ik_ctrl" in arm and "arm_l_fk_ik_switch" in arm, str(arm))
+    feet = members("Feet")
+    R.check("...Feet has the foot pivots, heel and toe tip", all(c in feet for c in ("foot_l_ik_ctrl", "foot_roll_l_ctrl", "heel_l_ctrl", "tip_r_ctrl", "ball_r_fk_ctrl")), str(feet))
+    R.check("...Root has global_ctrl and root_ctrl", all(c in members("Root") for c in ("global_ctrl", "root_ctrl")), str(members("Root")))
 
 
 def finish():
