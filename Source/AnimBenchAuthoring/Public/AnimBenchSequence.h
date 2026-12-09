@@ -339,6 +339,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Character")
 	TArray<FAnimBenchRole> OtherRoles;
 
+	/**
+	 * The names of the rig layers (issue #32): each layer is an additive section on a character's Control Rig track, above the first
+	 * section (Base). A layer missing here is shown as "Layer N".
+	 */
+	UPROPERTY()
+	TMap<TObjectPtr<UMovieSceneSection>, FString> LayerNames;
+
 	/** How many characters there are: 1, or 2 for a paired animation. */
 	int32 GetNumRoles() const { return 1 + OtherRoles.Num(); }
 	bool IsPaired() const { return !OtherRoles.IsEmpty(); }

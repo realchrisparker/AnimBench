@@ -124,6 +124,89 @@ struct FAnimBenchBoneTransform
 	FTransform Transform;
 };
 
+/**
+ * A layer of a character's Control Rig keys (GetLayers). Layer 0 is Base, the keys the rig has always had. The others are additive
+ * layers on top of it: what a layer keys adds to Base, so turning a layer off takes its change away and leaves Base as it was.
+ */
+USTRUCT(BlueprintType)
+struct FAnimBenchLayerInfo
+{
+	GENERATED_BODY()
+
+	/** 0 for Base, then the layers from the top of the Layers menu down. */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	int32 Index = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FString Name;
+
+	/** False when the layer is off (its keys are kept but do nothing). Base is always on. */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	bool bOn = true;
+
+	/** True for the layer new keys go to (Key Pose, dragging a control, the tween slider, Python and agent tools). */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	bool bKeysGoHere = false;
+
+	/** How many timeline frames have a key on this layer. */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	int32 KeyedFrames = 0;
+};
+
+/**
+ * How Make Variations changes the motion (issue #32). Each variation is the animation as it is (Base alone), changed a little, on its
+ * own layer: some body parts move a little earlier or later, a little more or less, and drift slightly. The same Seed gives the
+ * same variations.
+ */
+USTRUCT(BlueprintType)
+struct FAnimBenchVariationSettings
+{
+	GENERATED_BODY()
+
+	/** How many variations to make, each on its own layer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations", meta = (ClampMin = "1", ClampMax = "10", UIMin = "1", UIMax = "10"))
+	int32 Count = 3;
+
+	/** Up to how many frames a body part moves earlier or later than in the original. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations", meta = (ClampMin = "0", ClampMax = "10", UIMin = "0", UIMax = "6"))
+	float Timing = 1.5f;
+
+	/** Up to how much bigger or smaller a body part's movement is (0.15 is 15 %). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations", meta = (ClampMin = "0", ClampMax = "1", UIMin = "0", UIMax = "0.5"))
+	float Amplitude = 0.15f;
+
+	/** Up to how many degrees a body part turns away from the original, slowly, over the animation. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations", meta = (ClampMin = "0", ClampMax = "20", UIMin = "0", UIMax = "8"))
+	float Drift = 2.0f;
+
+	/**
+	 * Leave the feet where they are, so planted feet do not slide: the foot, toe and leg pole controls are left alone (on the Basic FK rig
+	 * the legs and the pelvis too), and the hips go no higher than they do in the animation and only turn about the vertical, so the
+	 * legs never reach further.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations")
+	bool bKeepFeet = true;
+
+	/**
+	 * Start and end on the original pose, so the variations blend in and out of other animations the same way (a hit reaction). A
+	 * looping animation (Export > Loop) loops instead: its variations go round smoothly.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations")
+	bool bKeepStartAndEnd = true;
+
+	/** A key on every this many frames of the playback range (and on its last frame). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations", meta = (ClampMin = "1", ClampMax = "10", UIMin = "1", UIMax = "5"))
+	int32 KeyEvery = 2;
+
+	/** The same seed gives the same variations; change it for others. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations")
+	int32 Seed = 1;
+
+	/** Only these controls (empty: every transform control except the ones that move the whole character or offset part of it, and the feet with Keep Feet). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Variations", AdvancedDisplay)
+	TArray<FName> Controls;
+};
+
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
 UCLASS()
 class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunctionLibrary
@@ -458,6 +541,53 @@ public:
 	/** Removes the rig keys of Controls (empty: every control) on the timeline Frames. One undoable step. Returns how many keys were removed. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
 	static int32 RemoveKeys(UAnimBenchSequence* Sequence, const TArray<int32>& Frames, const TArray<FName>& Controls, FName Role = NAME_None);
+
+	//--------------------------------------------------------------------------------------------
+	// Layers and variations (issue #32). Layer 0 is Base; the others add to it. The tab must be open; each change is undoable.
+	//--------------------------------------------------------------------------------------------
+
+	/** The character's layers: Base first, then the others as the Layers menu lists them. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static TArray<FAnimBenchLayerInfo> GetLayers(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	/** Adds an empty layer on top (Name empty: "Layer N"); new keys go to it. Returns its index, -1 when it could not. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static int32 AddLayer(UAnimBenchSequence* Sequence, const FString& Name, FName Role = NAME_None);
+
+	/** Deletes a layer and its keys (not Base). New keys go to Base if they went to it. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static bool RemoveLayer(UAnimBenchSequence* Sequence, int32 Layer, FName Role = NAME_None);
+
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static bool RenameLayer(UAnimBenchSequence* Sequence, int32 Layer, const FString& Name, FName Role = NAME_None);
+
+	/** Turns a layer on or off (not Base). A layer that is off keeps its keys; new keys go to Base if they went to it. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static bool SetLayerOn(UAnimBenchSequence* Sequence, int32 Layer, bool bOn, FName Role = NAME_None);
+
+	/** Shows one layer alone on Base: it is turned on and every other layer off (0: Base alone). New keys go to it. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static bool SoloLayer(UAnimBenchSequence* Sequence, int32 Layer, FName Role = NAME_None);
+
+	/** Makes new keys go to a layer (it is turned on). */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static bool SetKeyLayer(UAnimBenchSequence* Sequence, int32 Layer, FName Role = NAME_None);
+
+	/**
+	 * Same as Layers > Make Variations: makes Settings.Count variations of the animation (Base alone, over the playback range), each on
+	 * its own new layer named Variation N, and shows the first one alone. One undoable step. Returns the new layers' indices (empty
+	 * when it could not; the Output Log says why).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static TArray<int32> MakeVariations(UAnimBenchSequence* Sequence, const FAnimBenchVariationSettings& Settings, FName Role = NAME_None);
+
+	/**
+	 * Same as Layers > Export Layers: exports Base with each of Layers on its own (empty: every layer), one Animation Sequence each,
+	 * named PackageName_<layer name> (/Game/Anims/AS_Idle gives AS_Idle_Variation1...). The layers are put back as they were. The
+	 * export checks run first, as in ExportAnimations. Returns the exported animations (empty when it failed).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers", meta = (AutoCreateRefTerm = "Layers"))
+	static TArray<UAnimSequence*> ExportLayers(UAnimBenchSequence* Sequence, const FString& PackageName, const TArray<int32>& Layers, FName Role = NAME_None);
 
 	/** The AnimBench Sequences open in an AnimBench tab. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Scripting")

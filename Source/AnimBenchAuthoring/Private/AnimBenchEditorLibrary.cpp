@@ -958,6 +958,150 @@ int32 UAnimBenchEditorLibrary::RemoveKeys(UAnimBenchSequence* Sequence, const TA
 	});
 }
 
+//------------------------------------------------------------------------------------------------
+// Layers and variations (issue #32)
+//------------------------------------------------------------------------------------------------
+
+namespace AnimBenchLibraryPrivate
+{
+	/** False (and a warning) when Layer is not one of the character's layers, or is Base and bAllowBase is false. */
+	bool CheckLayer(FAnimBenchToolkit& Toolkit, int32 Layer, bool bAllowBase, const TCHAR* Name)
+	{
+		const int32 Count = Toolkit.GetLayers().Num();
+		if (Count == 0)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: the character has no Control Rig."), Name);
+			return false;
+		}
+		if (Layer < (bAllowBase ? 0 : 1) || Layer >= Count)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("%s: there is no layer %d (%s)."), Name, Layer,
+				Count > 1 ? *FString::Printf(TEXT("0 is Base, the layers are 1 to %d"), Count - 1) : TEXT("0 is Base; there are no other layers"));
+			return false;
+		}
+		return true;
+	}
+}
+
+TArray<FAnimBenchLayerInfo> UAnimBenchEditorLibrary::GetLayers(UAnimBenchSequence* Sequence, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetLayers"), TArray<FAnimBenchLayerInfo>(), [](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.GetLayers();
+	});
+}
+
+int32 UAnimBenchEditorLibrary::AddLayer(UAnimBenchSequence* Sequence, const FString& Name, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("AddLayer"), int32(INDEX_NONE), [&Name](FAnimBenchToolkit& Toolkit)
+	{
+		const int32 Layer = Toolkit.AddLayer(Name);
+		if (Layer == INDEX_NONE)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("AddLayer: the character has no Control Rig."));
+		}
+		return Layer;
+	});
+}
+
+bool UAnimBenchEditorLibrary::RemoveLayer(UAnimBenchSequence* Sequence, int32 Layer, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("RemoveLayer"), false, [Layer](FAnimBenchToolkit& Toolkit)
+	{
+		return AnimBenchLibraryPrivate::CheckLayer(Toolkit, Layer, /*bAllowBase*/ false, TEXT("RemoveLayer")) && Toolkit.RemoveLayer(Layer);
+	});
+}
+
+bool UAnimBenchEditorLibrary::RenameLayer(UAnimBenchSequence* Sequence, int32 Layer, const FString& Name, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("RenameLayer"), false, [Layer, &Name](FAnimBenchToolkit& Toolkit)
+	{
+		if (!AnimBenchLibraryPrivate::CheckLayer(Toolkit, Layer, /*bAllowBase*/ false, TEXT("RenameLayer")))
+		{
+			return false;
+		}
+		if (Name.TrimStartAndEnd().IsEmpty())
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("RenameLayer: the name is empty."));
+			return false;
+		}
+		return Toolkit.RenameLayer(Layer, Name);
+	});
+}
+
+bool UAnimBenchEditorLibrary::SetLayerOn(UAnimBenchSequence* Sequence, int32 Layer, bool bOn, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SetLayerOn"), false, [Layer, bOn](FAnimBenchToolkit& Toolkit)
+	{
+		return AnimBenchLibraryPrivate::CheckLayer(Toolkit, Layer, /*bAllowBase*/ false, TEXT("SetLayerOn")) && Toolkit.SetLayerOn(Layer, bOn);
+	});
+}
+
+bool UAnimBenchEditorLibrary::SoloLayer(UAnimBenchSequence* Sequence, int32 Layer, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SoloLayer"), false, [Layer](FAnimBenchToolkit& Toolkit)
+	{
+		return AnimBenchLibraryPrivate::CheckLayer(Toolkit, Layer, /*bAllowBase*/ true, TEXT("SoloLayer")) && Toolkit.SoloLayer(Layer);
+	});
+}
+
+bool UAnimBenchEditorLibrary::SetKeyLayer(UAnimBenchSequence* Sequence, int32 Layer, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SetKeyLayer"), false, [Layer](FAnimBenchToolkit& Toolkit)
+	{
+		return AnimBenchLibraryPrivate::CheckLayer(Toolkit, Layer, /*bAllowBase*/ true, TEXT("SetKeyLayer")) && Toolkit.SetKeyLayer(Layer);
+	});
+}
+
+TArray<int32> UAnimBenchEditorLibrary::MakeVariations(UAnimBenchSequence* Sequence, const FAnimBenchVariationSettings& Settings, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("MakeVariations"), TArray<int32>(), [&Settings](FAnimBenchToolkit& Toolkit)
+	{
+		FText Error;
+		const TArray<int32> Made = Toolkit.MakeVariations(Settings, Error);
+		if (Made.IsEmpty())
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("MakeVariations: %s"), *Error.ToString());
+		}
+		return Made;
+	});
+}
+
+TArray<UAnimSequence*> UAnimBenchEditorLibrary::ExportLayers(UAnimBenchSequence* Sequence, const FString& PackageName, const TArray<int32>& Layers, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("ExportLayers"), TArray<UAnimSequence*>(), [&](FAnimBenchToolkit& Toolkit) -> TArray<UAnimSequence*>
+	{
+		FText Reason;
+		const FString Package = PackageName.Contains(TEXT(".")) ? FPackageName::ObjectPathToPackageName(PackageName) : PackageName;
+		if (!FPackageName::IsValidLongPackageName(Package, /*bIncludeReadOnlyRoots*/ false, &Reason))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("ExportLayers: %s is not a package path (%s). Use one such as /Game/Anims/AS_Idle."), *PackageName, *Reason.ToString());
+			return {};
+		}
+		if (GetDefault<UAnimBenchSettings>()->bCheckBeforeExport)
+		{
+			const TArray<FAnimBenchCheckResult> Results = Toolkit.CheckExport();
+			for (const FAnimBenchCheckResult& Result : Results)
+			{
+				UE_LOG(LogAnimBench, Warning, TEXT("Export check: %s"), *AnimBenchChecks::ToLine(Result));
+			}
+			if (AnimBenchChecks::HasErrors(Results))
+			{
+				UE_LOG(LogAnimBench, Warning, TEXT("Export of %s's layers stopped by the export checks (errors above)."), *Sequence->GetName());
+				return {};
+			}
+		}
+		FText Error;
+		const TArray<UAnimSequence*> Exported = Toolkit.ExportLayers(Package, Layers, /*bReport*/ false, Error);
+		if (!Error.IsEmpty())
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("ExportLayers: %s"), *Error.ToString());
+			return {};
+		}
+		return Exported;
+	});
+}
+
 TArray<UAnimBenchSequence*> UAnimBenchEditorLibrary::GetOpenSequences()
 {
 	TArray<UAnimBenchSequence*> Sequences;

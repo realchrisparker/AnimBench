@@ -3272,6 +3272,12 @@ void FAnimBenchToolkit::ExtendToolbar()
 				LOCTEXT("BaseAnimation", "Base Animation"),
 				LOCTEXT("BaseAnimationTooltip", "Pick an animation to build on. It goes under the Control Rig at frame 0, replacing the animation clips that are there, and the playback range is set to its length."),
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "ClassIcon.AnimSequence"));
+			ToolbarBuilder.AddComboButton(
+				FUIAction(),
+				FOnGetContent::CreateSP(this, &FAnimBenchToolkit::MakeLayersMenu),
+				LOCTEXT("LayersMenu", "Layers"),
+				LOCTEXT("LayersMenuTooltip", "Layers of rig keys on top of Base: turn them on and off, pick the one new keys go to, make variations of the animation, and export each layer."),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "LevelEditor.Tabs.Layers"));
 
 			ToolbarBuilder.AddSeparator();
 			ToolbarBuilder.AddComboButton(
@@ -4282,6 +4288,7 @@ bool FAnimBenchToolkit::KeyClipsOntoRig(const TArray<FFrameNumber>& Frames, cons
 		OutError = LOCTEXT("KeepPoseNoClips", "There is no animation clip to take the pose from.");
 		return false;
 	}
+	const FScopedBaseKeyLayer BaseKeys(*this); // the clips' pose goes into Base, under any layers
 	UMovieSceneControlRigParameterSection* Section = nullptr;
 	UControlRig* ControlRig = GetRigAndSection(Section);
 	if (!ControlRig || !Sequencer.IsValid() || Frames.IsEmpty())
@@ -5705,6 +5712,7 @@ void FAnimBenchToolkit::RemoveAllAnimationClips()
 
 	const FFrameTime SavedTime = Sequencer.IsValid() ? Sequencer->GetLocalTime().Time : FFrameTime(0);
 	const FScopedTransaction Transaction(LOCTEXT("RemoveClipsTransaction", "Remove Animation Clips"));
+	const FScopedBaseKeyLayer BaseKeys(*this); // Base's keyed poses are the ones kept
 
 	// A placed character (the second of a pair) does this in its own space, then is placed again by its keys (see ApplyRolePlacement).
 	const bool bPlaced = IsRolePlaced();
@@ -5744,6 +5752,7 @@ bool FAnimBenchToolkit::SetBaseAnimation(UAnimSequenceBase* Animation, FText& Ou
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("SetBaseAnimation", "Set Base Animation"));
+	const FScopedBaseKeyLayer BaseKeys(*this); // Base's keyed poses are the ones kept
 
 	// A placed character (the second of a pair) does this in its own space: its placement leaves its keys (or its clips' offset) first
 	// and comes back as the new clip's offset, so it is not applied twice (see ApplyRolePlacement).

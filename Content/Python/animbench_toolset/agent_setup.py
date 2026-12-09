@@ -29,12 +29,14 @@ with `list_toolsets`, `describe_toolset` and `call_tool` (`toolset_name`, `tool_
 
 1. **See what is open:** `call_tool` with toolset_name `{prefix}AnimBenchSequenceTools`, tool_name `list_open_sequences`. Then
    `get_sequence_info` (leave out `sequence` to use the one open in a tab).
-2. **Find the tools:** `describe_toolset` on any of these:
+2. **Find the tools:** `describe_toolset` on any of these five:
    - `{prefix}AnimBenchSequenceTools`: create, open and set up sequences, base animations, playback range, checks, export.
    - `{prefix}AnimBenchPoseTools`: read and key controls, copy, paste and mirror poses, tween, remove keys.
    - `{prefix}AnimBenchGroupAndLibraryTools`: Control Groups and the Pose Library.
    - `{prefix}AnimBenchMotionTools`: animate from a description in body terms (`get_character_frame`, `key_poses`,
      `describe_pose`).
+   - `{prefix}AnimBenchLayerTools`: layers on top of the animation's own keys, and variations of an animation
+     (`make_variations`, `solo_layer`, `export_layers`).
 3. **Before you animate**, read AnimBench's skill: `call_tool` with toolset_name `{skill_toolset}`, tool_name `GetSkills`,
    arguments `{{"SkillPaths": ["{skill_path}"]}}`.
 

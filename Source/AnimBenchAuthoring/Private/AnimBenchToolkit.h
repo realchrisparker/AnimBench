@@ -29,6 +29,8 @@ class UMovieSceneControlRigParameterTrack;
 struct FAnimBenchBoneTransform;
 struct FAnimBenchControlInfo;
 struct FAnimBenchControlValue;
+struct FAnimBenchLayerInfo;
+struct FAnimBenchVariationSettings;
 struct FRigControlElement;
 class UMovieSceneSection;
 class UMovieSceneTrack;
@@ -394,6 +396,29 @@ public:
 	bool IsLoopingPlayback() const;
 	void SetLoopingPlayback(bool bLoop);
 
+	// ---- Layers and variations (issue #32; AnimBenchLayers.cpp). The active character's; layer 0 is Base. ----
+
+	/** Base first, then the additive layers in their timeline rows. */
+	TArray<FAnimBenchLayerInfo> GetLayers() const;
+	/** Adds an empty additive layer on top, named Name ("Layer N" when empty); new keys go to it. One undoable step. Returns its index or -1. */
+	int32 AddLayer(const FString& Name);
+	/** Deletes a layer (not Base) and its keys. One undoable step. */
+	bool RemoveLayer(int32 Layer);
+	bool RenameLayer(int32 Layer, const FString& Name);
+	/** Turns a layer (not Base) on or off. Keys that went to a layer turned off go to Base. One undoable step. */
+	bool SetLayerOn(int32 Layer, bool bOn);
+	/** Turns Layer on and every other layer off (0: Base alone); new keys go to Layer. One undoable step. */
+	bool SoloLayer(int32 Layer);
+	/** New keys go to Layer (turned on). */
+	bool SetKeyLayer(int32 Layer);
+	/** Layers > Make Variations (see FAnimBenchVariationSettings). One undoable step. Returns the new layers, empty with OutError when it cannot. */
+	TArray<int32> MakeVariations(const FAnimBenchVariationSettings& Settings, FText& OutError);
+	/**
+	 * Exports Base with each of Layers alone (empty: every layer) to PackageName_<layer name>, then puts the layers back as they were.
+	 * The export checks do not run here. Stops at the first failure (OutError). Returns the exported animations.
+	 */
+	TArray<UAnimSequence*> ExportLayers(const FString& PackageName, const TArray<int32>& Layers, bool bReport, FText& OutError);
+
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 	virtual void PostUndo(bool bSuccess) override;
@@ -440,6 +465,28 @@ private:
 	void EvaluateAllCharactersNow();
 	/** The Pose toolbar menu: Copy Pose, Paste Pose, Paste Pose Mirrored, Mirror Pose. */
 	TSharedRef<SWidget> MakePoseMenu();
+	/** The Layers toolbar menu: the layers (on, solo, keys go here, rename, delete), Add Layer, Make Variations, Export Layers. */
+	TSharedRef<SWidget> MakeLayersMenu();
+	void MakeVariationsFromMenu();
+	void ExportLayersFromMenu();
+	/** The active character's rig track, or null. */
+	class UMovieSceneControlRigParameterTrack* GetRigTrack() const;
+	/** The active character's rig sections: [0] is Base, then the layers in their timeline rows. Empty without a rig track. */
+	TArray<UMovieSceneControlRigParameterSection*> GetLayerSections() const;
+	FString GetLayerName(const UMovieSceneSection* Section, int32 Index) const;
+	/**
+	 * While it exists, new keys go to Base (operations on the base animation: Base Animation, Remove Clips, Bake, keeping keyed poses),
+	 * then they go back to the layer they went to.
+	 */
+	class FScopedBaseKeyLayer
+	{
+	public:
+		explicit FScopedBaseKeyLayer(FAnimBenchToolkit& Toolkit);
+		~FScopedBaseKeyLayer();
+	private:
+		TWeakObjectPtr<class UMovieSceneControlRigParameterTrack> Track;
+		TWeakObjectPtr<UMovieSceneSection> Saved;
+	};
 	/** The Onion Skin toolbar menu: onion skin on/off with ghost counts and spacing, and trajectories on/off. */
 	TSharedRef<SWidget> MakeOnionSkinMenu();
 	/** The Export button's menu: Check Without Exporting. */

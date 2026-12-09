@@ -342,6 +342,34 @@ For example, to make a pistol idle's legs the same as the unarmed idle's (so the
 
 To stack several animation clips, click **+** on the character's **Animation** track (or add the track from the character's **+** (Add) button) and pick more. Trim and blend them as in Sequencer. Clips added this way do not change the playback range: set it yourself.
 
+### Layers and variations
+
+The rig's keys can be split into **layers**. **Base** is the rig's keys as you have made them so far. Each layer you add holds more keys that add to everything below it, so you can try a change and take it away again without touching Base. The **Layers** button in the toolbar (next to Base Animation) lists them:
+
+- **Base**, then each layer. "(new keys go here)" marks the one that receives new keys from Key Pose, dragging a control and the tween slider. Click Base to key on Base again.
+- Each layer's submenu: **On** (off keeps its keys but takes its change away), **Key on This Layer**, **Show Alone on Base** (this layer on, every other layer off, and keys go to it: what it would export), **Name** (type and press Enter) and **Delete Layer**.
+- **Add Layer** adds an empty layer on top; new keys go to it. **Show Base Alone** turns every layer off.
+
+Each layer is a section on the character's Control Rig track in the timeline, so its keys can be moved and edited there like any other keys. Every change is one undo step. Changing the Base Animation (or the other Base Animation commands) keys on Base, wherever new keys are going.
+
+**Make Variations** makes a few takes of the animation that differ a little: three idles, or two hit reactions that don't look the same every time. Choose **Layers > Make Variations...**, set the options and click **Make Variations**. Each variation is the animation as it is (Base alone, over the playback range) changed a little, on its own new layer named Variation 1, Variation 2 and so on. The first one is then shown alone; switch between them with **Show Alone on Base**.
+
+| Option | What it does |
+| --- | --- |
+| **Count** | How many variations (1 to 10). |
+| **Timing** | Up to how many frames a body part moves earlier or later. |
+| **Amplitude** | Up to how much bigger or smaller a body part's movement is (0.15 is 15 %). |
+| **Drift** | Up to how many degrees a body part slowly turns away and back over the animation. |
+| **Keep Feet** | Planted feet stay where they are: the foot, toe and leg pole controls are left alone, and the hips go no higher than they do in the animation (on the Basic FK rig, the legs and pelvis are left alone). |
+| **Keep Start and End** | The variations start and end on the original pose, so they blend in and out of other animations the same way. A looping animation (**Export > Loop** on) loops instead: its variations go round smoothly. |
+| **Key Every** | A key on every this many frames (and the last frame). |
+| **Seed** | The same seed gives the same variations; change it for others. |
+| **Controls** | (Advanced) Only these controls. Empty: every transform control except those that move or offset the whole character, and the feet with Keep Feet. |
+
+The defaults are subtle, for idles. For takes that clearly differ, try Timing 3, Amplitude 0.3 and Drift 5. Make Variations is one undo step. Refine a variation by keying on its layer.
+
+**Export Layers...** exports Base with each layer alone, one Animation Sequence per layer, named after the layer: `AS_Idle` gives `AS_Idle_Variation1`, `AS_Idle_Variation2` and so on. The export checks and export settings are the same as for **Export**. Afterwards, the layers are as they were.
+
 > Note: Epic's own "Anim Layers" panel is tied to Level Sequences and is not used here. The layering above is AnimBench's own.
 
 ## 8. Notifies, sync markers and montage sections
@@ -582,6 +610,24 @@ These read and key single controls. They work on the character in the sequence's
 | `get_keyed_frames(sequence, controls)`, `remove_keys(sequence, frames, controls)` | The frames with rig keys on `controls` (`[]`: any control), and removing the keys on some frames (one undo step; returns how many channel keys went). |
 | `take_last_warning()` | The last warning AnimBench wrote to the Output Log (why a call returned `False` or 0), forgotten once read. |
 
+These are the Layers menu ([Layers and variations](#layers-and-variations)). Layer 0 is Base. They work on the character in the open tab, take an optional `role`, and each change is one undo step:
+
+| Function | What it does |
+| --- | --- |
+| `get_layers(sequence)` | Base and each layer, each with `index`, `name`, `on`, `keys_go_here` and `keyed_frames`. |
+| `add_layer(sequence, name)` | Adds an empty layer on top (an empty name gives "Layer N"); new keys go to it. Returns its index. |
+| `remove_layer(sequence, layer)`, `rename_layer(sequence, layer, name)` | Delete Layer, and the layer's Name. Base cannot be deleted or renamed. |
+| `set_layer_on(sequence, layer, on)`, `solo_layer(sequence, layer)`, `set_key_layer(sequence, layer)` | The layer's On, Show Alone on Base (`0`: Show Base Alone) and Key on This Layer. |
+| `make_variations(sequence, settings)` | Make Variations with an `unreal.AnimBenchVariationSettings` (`count`, `timing`, `amplitude`, `drift`, `keep_feet`, `keep_start_and_end`, `key_every`, `seed`, `controls`). Returns the new layers' indices. |
+| `export_layers(sequence, package_name, layers)` | Export Layers without its Save dialog: one animation per layer (`[]`: every layer), named `package_name_<layer name>`. The export checks run first. Returns the exported animations. |
+
+```python
+lib = unreal.AnimBenchEditorLibrary
+settings = unreal.AnimBenchVariationSettings(count=3, timing=3.0, amplitude=0.3, drift=5.0)
+lib.make_variations(sequence, settings)                  # Variation 1, 2 and 3
+lib.export_layers(sequence, "/Game/Anims/AS_Idle", [])   # AS_Idle_Variation1, _Variation2, _Variation3
+```
+
 ```python
 lib = unreal.AnimBenchEditorLibrary
 foot = lib.get_control_values(sequence, ["foot_l_ik_ctrl"], 10)[0]
@@ -763,7 +809,7 @@ Real bones cannot be added, removed or moved: they come from the mesh, which is 
 
 ## 15. Working with an AI agent (experimental)
 
-Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers four toolsets and an agent skill, so you can ask an agent things like:
+Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers five toolsets and an agent skill, so you can ask an agent things like:
 
 - "Lift the left foot 20 cm at frame 10 and key it."
 - "Put the right arm on IK and move the hand to the chest at frame 24."
@@ -772,6 +818,7 @@ Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugi
 - "Check the export and tell me what is wrong."
 - "Make a 2-second idle with a small weight shift that loops."
 - "Animate a jump forward: crouch, take off, land and settle."
+- "Make three variations of this idle and export them."
 
 Everything the agent does is an ordinary AnimBench edit, the same as doing it by hand: you see it in the tab as it happens, and **Ctrl+Z** undoes it one step at a time.
 
@@ -782,7 +829,7 @@ Everything the agent does is an ordinary AnimBench edit, the same as doing it by
    - **Unreal MCP**, to let an agent outside the editor (a coding agent or an IDE that supports MCP) use it.
 2. Restart the editor. The Output Log then says `AnimBench: agent toolsets registered`.
 3. For Unreal MCP: in **Editor Preferences > Model Context Protocol**, turn on **Auto Start Server** (or type `ModelContextProtocol.StartServer` in the console). The server runs at `http://localhost:8000/mcp`. `ModelContextProtocol.GenerateClientConfig All` writes the configuration files for the agents Epic supports (type the command without `All` to see their names).
-4. For Unreal MCP: choose **Tools > Write Agent Instructions (AnimBench)**. An agent connected through Unreal MCP first sees only three general tools (`list_toolsets`, `describe_toolset`, `call_tool`), so it doesn't know AnimBench is there until it looks. This command adds a short AnimBench section to **AGENTS.md** and **CLAUDE.md** in your project folder, which agents read when they start: what an AnimBench Sequence is, how to see what is open in AnimBench, the four toolsets and where the skill is. It asks first. A missing file is made; the rest of an existing file is kept, and choosing the command again replaces the AnimBench section instead of adding another. Restart the agent afterwards.
+4. For Unreal MCP: choose **Tools > Write Agent Instructions (AnimBench)**. An agent connected through Unreal MCP first sees only three general tools (`list_toolsets`, `describe_toolset`, `call_tool`), so it doesn't know AnimBench is there until it looks. This command adds a short AnimBench section to **AGENTS.md** and **CLAUDE.md** in your project folder, which agents read when they start: what an AnimBench Sequence is, how to see what is open in AnimBench, the five toolsets and where the skill is. It asks first. A missing file is made; the rest of an existing file is kept, and choosing the command again replaces the AnimBench section instead of adding another. Restart the agent afterwards.
 
 These are Epic's experimental plugins. They may change in later engine versions. AnimBench works the same without them.
 
@@ -794,6 +841,7 @@ These are Epic's experimental plugins. They may change in later engine versions.
 | **AnimBenchPoseTools** | `list_controls`, `get_control_values`, `set_control_values`, `key_pose`, `get_keyed_frames`, `remove_keys`, `select_controls`, `copy_pose`, `paste_pose`, `mirror_pose`, `tween_pose`, `match_controls_to_animation` |
 | **AnimBenchGroupAndLibraryTools** | `list_control_groups`, `select_control_group`, `create_control_group`, `create_starter_control_groups`, `delete_control_group`, `list_library_poses`, `apply_library_pose`, `save_pose_to_library` |
 | **AnimBenchMotionTools** | `get_character_frame`, `key_poses`, `describe_pose` |
+| **AnimBenchLayerTools** | `list_layers`, `add_layer`, `set_layer`, `solo_layer`, `remove_layer`, `make_variations`, `export_layers` |
 
 Tools that take a sequence use the AnimBench Sequence open in a tab when none is given, so the agent works on what you are looking at. `get_control_values` and `set_control_values` are the functions of the same name in [section 13](#13-python-scripting): the agent reads where controls are, changes them and keys the result.
 
@@ -810,6 +858,7 @@ The agent can also make a motion itself from a description: it is the animator, 
 
 - **The motion tools** work in body terms instead of raw transforms. `get_character_frame` gives the character's directions (forward, left, up), its standing pose, limb lengths and which controls move each body part. `key_poses` keys a run of poses in one undo step, with each control moved (`move` [forward, left, up] cm), placed (`to`, from the character's origin on the floor) or turned (`turn`: bend, lean, twist in degrees). `copy_from` repeats another frame's pose for holds and loops. `describe_pose` tells the agent where the body ended up: feet lifted or planted, which way the pelvis, chest and head face, how far the torso bends, knee and elbow bends, balance. Over several frames it also reports planted feet that slide and feet that go through the floor.
 - **The skill**: AnimBench registers an agent skill, `AnimBenchAnimateFromDescriptionSkill`. Agents that support skills (the AI Assistant, Unreal MCP clients) read it before they animate. It covers setting up with a real Control Rig, planning the timing at the frame rate (anticipation, airtime, follow-through, walk and run cycles), keying the beats, checking with `describe_pose`, loops, and using the result as a base layer.
+- **Variations**: `make_variations` is the Make Variations command ([Layers and variations](#layers-and-variations)). The agent can make the variations, look at each one, refine one by keying on its layer, or make one by hand on a new layer. Layers are given by index or by name.
 - **As a base layer**: ask the agent to make the motion in its own sequence and export it, then use it as the base animation of the sequence you are working in (`set_base_animation`). Your keys then layer on top of it.
 
 What you get is a blocked-in motion with the right beats and timing, not a finished animation. Work on it like any first pass: the tween tools, the Pose Library and your own keys.
@@ -855,7 +904,7 @@ Choose **Tools > Write Agent Instructions (AnimBench)** and restart the agent (s
 
 - Unreal Engine 5.8, Windows only.
 - At most two characters per AnimBench Sequence (a paired animation, see [chapter 10](#10-paired-animations-two-characters)). AnimBench does not write a Contextual Animation Scene asset for a pair. Contacts are made with Match to Other Character, which keys them; there are no live constraints that keep following the other character when it changes later (match again after changing it).
-- Epic's Anim Layers panel does not work with AnimBench Sequences (it is built for Level Sequences). Use the Animation track under the rig instead (see [section 7](#7-animating-on-top-of-an-existing-animation)).
+- Epic's Anim Layers panel does not work with AnimBench Sequences (it is built for Level Sequences). Use AnimBench's **Layers** menu or the Animation track under the rig instead (see [section 7](#7-animating-on-top-of-an-existing-animation)).
 - Exporting is not an undo step.
 - Notifies do not play while you scrub or play the timeline in AnimBench (no sounds or effects); they show as items on the Notifies track and fire in the exported animation.
 - Onion skin ghosts are hidden while the timeline plays, and trajectories are drawn for up to 12 selected controls. The first time ghosts appear in an editor session, Unreal compiles their see-through material, so they can show plain for a moment.

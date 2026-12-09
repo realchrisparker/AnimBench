@@ -63,6 +63,19 @@ Write the beats with their frames, for example a 30 cm jump at 30 fps: 0 stand, 
 6. As a base layer
 To give the user a motion to build on in another sequence: export_animation the finished motion (for example
 /Game/Animations/AS_Jump), then in their sequence set_base_animation with that asset. Their keys then layer on top of it.
+
+7. Layers and variations (AnimBenchLayerTools)
+- Base is the animation's own keys. A layer adds on top of everything below it; turning it off removes its change. list_layers
+  shows them and which one receives new keys (keys_go_here). Keying tools, key_poses included, key on that layer.
+- To change a finished motion without touching its keys: add_layer, key the change on it, and the user can turn it off or delete it.
+- Variations of a motion (three idles, two attacks): make_variations makes each one on its own layer, from the Base motion, with
+  small changes in timing (frames), amplitude (how far each control moves from its average pose) and slow drift (degrees). Feet stay
+  planted and the first and last frames stay the same unless told otherwise, so the variations blend with the original. Defaults
+  are subtle; for clearly different variations raise timing to 3, amplitude to 0.3 and drift to 5. A different seed gives
+  different variations.
+- Look at one with solo_layer (that layer alone on Base). Refine one with set_layer keys_go_here and key_poses, or make one by hand:
+  add_layer, then key the differences.
+- export_layers writes one animation per layer (each layer alone on Base), named package_name_<layer name>.
 """
 
 

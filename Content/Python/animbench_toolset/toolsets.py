@@ -1188,6 +1188,217 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
         return common.to_json(result)
 
 
-TOOLSET_CLASSES = [AnimBenchSequenceTools, AnimBenchPoseTools, AnimBenchGroupAndLibraryTools, AnimBenchMotionTools]
+def _layers_json(sequence, role):
+    return [{"index": l.index, "name": l.name, "on": l.on, "keys_go_here": l.keys_go_here, "keyed_frames": l.keyed_frames}
+            for l in LIBRARY.get_layers(sequence, role or "")]
+
+
+def _names(text):
+    """A comma-separated list ("1, 3", "head_ctrl, neck_01_ctrl"). A string rather than a list parameter: the registry makes a list
+    parameter required, even with a default."""
+    if isinstance(text, (list, tuple)):
+        return [str(t).strip() for t in text if str(t).strip()]
+    return [t.strip() for t in str(text or "").split(",") if t.strip()]
+
+
+def _layer_index(sequence, role, layer):
+    """A layer given by index ("2", 2) or by name ("Variation 2", "Base")."""
+    layers = LIBRARY.get_layers(sequence, role or "")
+    text = str(layer).strip()
+    if text.lstrip("-").isdigit():
+        index = int(text)
+        if 0 <= index < len(layers):
+            return index
+    for info in layers:
+        if info.name.lower() == text.lower():
+            return info.index
+    raise ValueError("There is no layer %r. The layers are: %s." % (layer, ", ".join("%d %s" % (l.index, l.name) for l in layers)))
+
+
+@unreal.uclass()
+class AnimBenchLayerTools(unreal.ToolsetDefinition):
+    """AnimBench: layers of rig keys and variations. Layer 0 (Base) is the animation's own keys; every other layer adds to it, so
+    turning a layer off takes its change away without touching Base. New keys (key_pose, set_control_values, key_poses, the tween
+    tools) go to one layer: keys_go_here. Use for: making variations of an animation (several slightly different takes of an idle or a
+    hit reaction, each on its own layer, then export_layers), trying a change you can reject (add_layer, key on it, turn it off or
+    remove it), and showing one take at a time (solo_layer). A layer is given by its index or its name."""
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def list_layers(sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """The character's layers: Base first, each with its index, name, whether it is on, whether new keys go to it, and how many
+        frames it keys.
+
+        Args:
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON list.
+        """
+        sequence = common.resolve(sequence)
+        return common.to_json(_layers_json(sequence, role))
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def add_layer(name: str | None = None, sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Adds an empty layer on top; new keys go to it.
+
+        Args:
+            name: Its name (empty: Layer N).
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: the new layer's index and every layer.
+        """
+        sequence = common.resolve(sequence)
+        common.start()
+        index = LIBRARY.add_layer(sequence, name or "", role or "")
+        if index < 0:
+            common.fail("No layer was added")
+        return common.to_json({"layer": index, "layers": _layers_json(sequence, role)})
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def set_layer(layer: str, on: bool | None = None, keys_go_here: bool | None = None, name: str | None = None,
+                  sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Turns a layer on or off, makes new keys go to it, or renames it. Leave out what should not change.
+
+        Args:
+            layer: The layer's index or name (Base is 0; Base cannot be turned off or renamed).
+            on: True to turn it on, False to turn it off (its keys stay; new keys go to Base if they went to it).
+            keys_go_here: True to make new keys go to it (turns it on).
+            name: A new name.
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: every layer.
+        """
+        sequence = common.resolve(sequence)
+        index = _layer_index(sequence, role, layer)
+        common.start()
+        if name is not None and not LIBRARY.rename_layer(sequence, index, name, role or ""):
+            common.fail("The layer was not renamed")
+        if on is not None and not LIBRARY.set_layer_on(sequence, index, on, role or ""):
+            common.fail("The layer was not turned %s" % ("on" if on else "off"))
+        if keys_go_here and not LIBRARY.set_key_layer(sequence, index, role or ""):
+            common.fail("Keys could not be sent to the layer")
+        return common.to_json(_layers_json(sequence, role))
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def solo_layer(layer: str, sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Shows one layer alone on Base (every other layer off) and makes new keys go to it: how that take exports. Base (0) turns every
+        layer off.
+
+        Args:
+            layer: The layer's index or name.
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: every layer.
+        """
+        sequence = common.resolve(sequence)
+        index = _layer_index(sequence, role, layer)
+        common.start()
+        if not LIBRARY.solo_layer(sequence, index, role or ""):
+            common.fail("The layer could not be shown alone")
+        return common.to_json(_layers_json(sequence, role))
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def remove_layer(layer: str, sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Deletes a layer and its keys (not Base). Base does not change.
+
+        Args:
+            layer: The layer's index or name.
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: the layers left.
+        """
+        sequence = common.resolve(sequence)
+        index = _layer_index(sequence, role, layer)
+        common.start()
+        if not LIBRARY.remove_layer(sequence, index, role or ""):
+            common.fail("The layer was not deleted")
+        return common.to_json(_layers_json(sequence, role))
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def make_variations(count: int = 3, timing: float = 1.5, amplitude: float = 0.15, drift: float = 2.0, keep_feet: bool = True,
+                        keep_start_and_end: bool = True, key_every: int = 2, seed: int = 1, controls: str | None = None,
+                        sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Makes variations of the animation (Base alone, over the playback range): each is the animation changed a little, on its own
+        new layer named Variation N. Body parts move a little earlier or later (timing), a little more or less (amplitude) and turn
+        slowly away and back (drift). The first new variation is shown alone. One undo step. For subtle takes of an idle keep the
+        defaults; for clearly different takes raise timing to 3, amplitude to 0.3 and drift to 5. Check the result with describe_pose or
+        get_control_values, change a variation by keying on its layer, and export them with export_layers.
+
+        Args:
+            count: How many variations (1 to 10).
+            timing: Up to how many frames a body part moves earlier or later.
+            amplitude: Up to how much bigger or smaller a movement is (0.15 = 15 %).
+            drift: Up to how many degrees a body part turns away and back.
+            keep_feet: Leave the feet (and on the Basic FK rig the legs) alone, so planted feet do not slide.
+            keep_start_and_end: Start and end on the original pose (a looping animation loops instead).
+            key_every: A key every this many frames.
+            seed: The same seed gives the same variations; change it for others.
+            controls: Only these controls, separated by commas (leave out: every transform control except whole-character ones and, with
+                keep_feet, the feet).
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: the new layers' indices and every layer.
+        """
+        sequence = common.resolve(sequence)
+        settings = unreal.AnimBenchVariationSettings()
+        settings.count = int(count)
+        settings.timing = float(timing)
+        settings.amplitude = float(amplitude)
+        settings.drift = float(drift)
+        settings.keep_feet = bool(keep_feet)
+        settings.keep_start_and_end = bool(keep_start_and_end)
+        settings.key_every = int(key_every)
+        settings.seed = int(seed)
+        settings.controls = [unreal.Name(c) for c in _names(controls)]
+        common.start()
+        made = list(LIBRARY.make_variations(sequence, settings, role or ""))
+        if not made:
+            common.fail("No variation was made")
+        return common.to_json({"new_layers": made, "layers": _layers_json(sequence, role)})
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def export_layers(package_name: str, layers: str | None = None, sequence: unreal.AnimBenchSequence | None = None,
+                      role: str | None = None) -> list[str]:
+        """Exports Base with each layer alone, one Animation Sequence per layer, named package_name_<layer name> (/Game/Anims/AS_Idle
+        gives AS_Idle_Variation1, AS_Idle_Variation2...). The layers are put back as they were. The export checks run first.
+
+        Args:
+            package_name: For example /Game/Anims/AS_Idle.
+            layers: The layers to export, by index or name, separated by commas ("1, 3" or "Variation 1, Variation 3"; leave out:
+                every layer).
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            The exported assets' paths.
+        """
+        sequence = common.resolve(sequence)
+        indices = [_layer_index(sequence, role, l) for l in _names(layers)]
+        common.start()
+        exported = LIBRARY.export_layers(sequence, package_name, indices, role or "")
+        if not exported:
+            common.fail("Nothing was exported")
+        return [a.get_path_name() for a in exported]
+
+
+TOOLSET_CLASSES = [AnimBenchSequenceTools, AnimBenchPoseTools, AnimBenchGroupAndLibraryTools, AnimBenchMotionTools, AnimBenchLayerTools]
 TOOLSET_NAMES = [cls.__name__ for cls in TOOLSET_CLASSES]
 registration = Registration(TOOLSET_CLASSES)
