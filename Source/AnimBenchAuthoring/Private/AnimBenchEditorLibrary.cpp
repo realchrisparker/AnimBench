@@ -920,6 +920,20 @@ int32 UAnimBenchEditorLibrary::SetControlValues(UAnimBenchSequence* Sequence, co
 	});
 }
 
+TArray<FAnimBenchBoneTransform> UAnimBenchEditorLibrary::GetBoneTransforms(UAnimBenchSequence* Sequence, const TArray<FName>& Bones, int32 Frame, bool bReferencePose, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetBoneTransforms"), TArray<FAnimBenchBoneTransform>(), [&](FAnimBenchToolkit& Toolkit)
+	{
+		TArray<FAnimBenchBoneTransform> Result;
+		FText Error;
+		if (!Toolkit.GetBoneTransforms(Bones, Frame, bReferencePose, Result, Error))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("GetBoneTransforms: %s"), *Error.ToString());
+		}
+		return Result;
+	});
+}
+
 int32 UAnimBenchEditorLibrary::SelectControls(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, bool bAdd, FName Role)
 {
 	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SelectControls"), 0, [&](FAnimBenchToolkit& Toolkit)

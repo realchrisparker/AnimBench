@@ -578,6 +578,7 @@ These read and key single controls. They work on the character in the sequence's
 | `get_control_values(sequence, controls, frame=-1)` | What the rig gives `controls` (names; `[]` for every keyable control) at a frame (-1: the playhead), with the base animation and all keys applied. Each value has `control`, `type`, `transform` (transform controls) and `number` (float, integer and bool controls; a bool is 0 or 1). The playhead does not move. On a rig made for animating (CR_Mannequin_Body, Create Control Rig) the transform is in the character's space: centimetres from its origin, Z up. On the Basic FK rig it is the bone's transform relative to its parent bone. |
 | `set_control_values(sequence, values, frame=-1)` | Keys controls so the rig gives `values` (a list of `unreal.AnimBenchControlValue`, in the spaces `get_control_values` reads), whatever is under the rig. So a value read, changed and given back keys just that change. Bools and integers (IK switches) are keyed first. The playhead moves to the frame. One undo step. Returns how many controls were keyed. |
 | `select_controls(sequence, controls, add=False)` | Selects controls by name (`[]` clears the selection). Returns how many the rig has. |
+| `get_bone_transforms(sequence, bones, frame=-1, reference_pose=False)` | Where the character's bones are at a frame (-1: the playhead), with the base animation and all keys applied: each has `name`, `parent` and `transform`, in the mesh's space. `bones` are names (`[]`: every bone). `reference_pose=True` gives the mesh's own pose instead (no animation, no keys). The playhead does not move. |
 | `get_keyed_frames(sequence, controls)`, `remove_keys(sequence, frames, controls)` | The frames with rig keys on `controls` (`[]`: any control), and removing the keys on some frames (one undo step; returns how many channel keys went). |
 | `take_last_warning()` | The last warning AnimBench wrote to the Output Log (why a call returned `False` or 0), forgotten once read. |
 
@@ -762,13 +763,15 @@ Real bones cannot be added, removed or moved: they come from the mesh, which is 
 
 ## 15. Working with an AI agent (experimental)
 
-Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers three toolsets, so you can ask an agent things like:
+Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers four toolsets and an agent skill, so you can ask an agent things like:
 
 - "Lift the left foot 20 cm at frame 10 and key it."
 - "Put the right arm on IK and move the hand to the chest at frame 24."
 - "Mirror the pose at frame 30 onto frame 60, then tween frame 45 halfway."
 - "Select the Left Arm group and key it on every 5th frame from 0 to 30."
 - "Check the export and tell me what is wrong."
+- "Make a 2-second idle with a small weight shift that loops."
+- "Animate a jump forward: crouch, take off, land and settle."
 
 Everything the agent does is an ordinary AnimBench edit, the same as doing it by hand: you see it in the tab as it happens, and **Ctrl+Z** undoes it one step at a time.
 
@@ -789,6 +792,7 @@ These are Epic's experimental plugins. They may change in later engine versions.
 | **AnimBenchSequenceTools** | `list_open_sequences`, `get_sequence_info`, `create_sequence`, `open_sequence`, `edit_animation`, `find_control_rigs`, `create_control_rig`, `set_character`, `set_base_animation`, `bake_base_animation_to_keys`, `remove_base_animation`, `set_playback_range`, `fit_playback_range`, `set_current_frame`, `add_second_character`, `set_character_placement`, `match_to_other_character`, `check_export`, `export_animation` |
 | **AnimBenchPoseTools** | `list_controls`, `get_control_values`, `set_control_values`, `key_pose`, `get_keyed_frames`, `remove_keys`, `select_controls`, `copy_pose`, `paste_pose`, `mirror_pose`, `tween_pose`, `match_controls_to_animation` |
 | **AnimBenchGroupAndLibraryTools** | `list_control_groups`, `select_control_group`, `create_control_group`, `create_starter_control_groups`, `delete_control_group`, `list_library_poses`, `apply_library_pose`, `save_pose_to_library` |
+| **AnimBenchMotionTools** | `get_character_frame`, `key_poses`, `describe_pose` |
 
 Tools that take a sequence use the AnimBench Sequence open in a tab when none is given, so the agent works on what you are looking at. `get_control_values` and `set_control_values` are the functions of the same name in [section 13](#13-python-scripting): the agent reads where controls are, changes them and keys the result.
 
@@ -797,7 +801,19 @@ Tools that take a sequence use the AnimBench Sequence open in a tab when none is
 - Have the sequence open before you ask. Then the agent doesn't have to find it.
 - Name controls or groups when you can ("the Left Arm group", "foot_l_ik_ctrl"). The agent can also list them itself.
 - Arms start on FK and legs on IK on the mannequin rigs. Ask for "the arm on IK" when you want the agent to place a hand.
-- Agents are good at precise, repetitive edits (keying, mirroring, cleaning keys, checking) and at setting things up. They do not have a sense of good motion. Review what they key.
+- Agents are good at precise, repetitive edits (keying, mirroring, cleaning keys, checking) and at setting things up. Review what they key.
+
+### Asking an agent to animate
+
+The agent can also make a motion itself from a description: it is the animator, and AnimBench gives it the tools to see the body and key it. Nothing is generated by a model trained on motion: the agent plans the beats from what it knows about movement and keys them as you would.
+
+- **The motion tools** work in body terms instead of raw transforms. `get_character_frame` gives the character's directions (forward, left, up), its standing pose, limb lengths and which controls move each body part. `key_poses` keys a run of poses in one undo step, with each control moved (`move` [forward, left, up] cm), placed (`to`, from the character's origin on the floor) or turned (`turn`: bend, lean, twist in degrees). `copy_from` repeats another frame's pose for holds and loops. `describe_pose` tells the agent where the body ended up: feet lifted or planted, which way the pelvis, chest and head face, how far the torso bends, knee and elbow bends, balance. Over several frames it also reports planted feet that slide and feet that go through the floor.
+- **The skill**: AnimBench registers an agent skill, `AnimBenchAnimateFromDescriptionSkill`. Agents that support skills (the AI Assistant, Unreal MCP clients) read it before they animate. It covers setting up with a real Control Rig, planning the timing at the frame rate (anticipation, airtime, follow-through, walk and run cycles), keying the beats, checking with `describe_pose`, loops, and using the result as a base layer.
+- **As a base layer**: ask the agent to make the motion in its own sequence and export it, then use it as the base animation of the sequence you are working in (`set_base_animation`). Your keys then layer on top of it.
+
+What you get is a blocked-in motion with the right beats and timing, not a finished animation. Work on it like any first pass: the tween tools, the Pose Library and your own keys.
+
+Use a rig made for animating (CR_Mannequin_Body, or one from **Create Control Rig**): on the Basic FK rig the motion tools work, but the feet cannot stay planted.
 
 ## 16. Packaging your game
 

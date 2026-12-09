@@ -3,6 +3,7 @@
 so whatever an agent does is a normal edit: undoable with Ctrl+Z, and the same as doing it by hand."""
 
 import json
+import math
 
 import unreal
 
@@ -11,6 +12,7 @@ from toolset_registry.registration import Registration
 
 from animbench_toolset import common
 from animbench_toolset.common import LIBRARY
+from animbench_toolset.body import Body
 
 _TWEEN_TOOLS = {
     "tween": unreal.AnimBenchTweenTool.TWEEN,
@@ -826,6 +828,364 @@ class AnimBenchGroupAndLibraryTools(unreal.ToolsetDefinition):
         return pose.get_path_name()
 
 
-TOOLSET_CLASSES = [AnimBenchSequenceTools, AnimBenchPoseTools, AnimBenchGroupAndLibraryTools]
+_POSE_KEYS = {"frame", "controls", "copy_from", "relative_to"}
+_ENTRY_KEYS = {"move", "to", "turn", "value", "location", "rotation", "scale"}
+_BODY_KEYS = {"move", "to", "turn"}
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_poses(poses, controls):
+    """Raises on the first thing wrong with key_poses' poses, before anything is keyed."""
+    for index, pose in enumerate(poses):
+        where = "Pose %d" % index
+        if not isinstance(pose, dict):
+            raise ValueError("%s must be an object with frame and controls." % where)
+        unknown = set(pose) - _POSE_KEYS
+        if unknown:
+            raise ValueError("%s has unknown keys %s (use frame, controls, copy_from, relative_to)." % (where, sorted(unknown)))
+        if not _is_int(pose.get("frame")):
+            raise ValueError("%s needs a whole-number frame." % where)
+        where = "Pose at frame %d" % pose["frame"]
+        for key in ("copy_from", "relative_to"):
+            if key in pose and not _is_int(pose[key]):
+                raise ValueError("%s: %s must be a whole-number frame." % (where, key))
+        entries = pose.get("controls", {})
+        if not isinstance(entries, dict):
+            raise ValueError("%s: controls must be an object by control name." % where)
+        if not entries and "copy_from" not in pose:
+            raise ValueError("%s keys nothing: give controls, or copy_from to repeat another frame's pose." % where)
+        for name, entry in entries.items():
+            info = controls.get(name)
+            if info is None:
+                raise ValueError("%s: the rig has no control %s (get_character_frame and list_controls give the names)." % (where, name))
+            if not info.keyable:
+                raise ValueError("%s: %s cannot be keyed." % (where, name))
+            if not isinstance(entry, dict) or not entry:
+                raise ValueError('%s: %s needs an object, for example {"move": [0, 0, 10]}.' % (where, name))
+            unknown = set(entry) - _ENTRY_KEYS
+            if unknown:
+                raise ValueError("%s: %s has unknown keys %s (use move, to, turn, value)." % (where, name, sorted(unknown)))
+            if info.type in common.NUMBER_TYPES:
+                if set(entry) != {"value"}:
+                    raise ValueError('%s: %s is a %s control: give only "value".' % (where, name, info.type))
+            else:
+                if "value" in entry:
+                    raise ValueError("%s: %s is a %s control: use move, to or turn, not value." % (where, name, info.type))
+                if "move" in entry and "to" in entry:
+                    raise ValueError("%s: %s has both move and to; give one." % (where, name))
+
+
+def _copy_value(source):
+    value = unreal.AnimBenchControlValue()
+    value.control = source.control
+    value.transform = source.transform
+    value.number = source.number
+    value.type = source.type
+    return value
+
+
+def _apply_body_terms(body, transform, entry):
+    """A control's transform (in the mesh's space) after the entry's turn, to and move."""
+    location = transform.translation
+    rotation = transform.rotation
+    if "turn" in entry:
+        rotation = body.turn_quat(entry["turn"]) * rotation
+    if "to" in entry:
+        location = body.from_body(entry["to"], "to")
+    if "move" in entry:
+        location = location + body.from_body(entry["move"], "move")
+    return unreal.Transform(location, rotation.rotator(), transform.scale3d)
+
+
+def _key_one_pose(body, sequence, role, pose, types):
+    frame = pose["frame"]
+    copy_from = pose.get("copy_from")
+    relative_to = pose.get("relative_to", copy_from if copy_from is not None else frame)
+    entries = pose.get("controls", {})
+
+    out = {}
+    if copy_from is not None:
+        common.start()
+        copied = LIBRARY.get_control_values(sequence, [], copy_from, role)
+        if not copied:
+            common.fail("Could not read the pose at frame %d" % copy_from)
+        for value in copied:
+            out[str(value.control)] = _copy_value(value)
+
+    if entries:
+        common.start()
+        base = {str(v.control): v for v in LIBRARY.get_control_values(sequence, [unreal.Name(n) for n in entries], relative_to, role)}
+        if len(base) != len(entries):
+            common.fail("Could not read the controls at frame %d" % relative_to)
+        parents_before = parents_after = {}
+        if body.fk_rig and any(_BODY_KEYS & set(entry) for entry in entries.values()):
+            # The Basic FK rig keys each bone relative to its parent: go through the parent bone's place to work in the body's space.
+            parent_bones = sorted({p for p in (body.parents.get(body.control_bone(n)) for n in entries) if p})
+            if parent_bones:
+                parents_before = body.bones_at(relative_to, parent_bones)
+                parents_after = parents_before if relative_to == frame else body.bones_at(frame, parent_bones)
+        for name, entry in entries.items():
+            now = base[name]
+            value = _copy_value(now)
+            if types[name] in common.NUMBER_TYPES:
+                number = entry["value"]
+                value.number = (1.0 if number else 0.0) if isinstance(number, bool) else float(number)
+            else:
+                transform = now.transform
+                if {"location", "rotation", "scale"} & set(entry):
+                    transform = common.dict_to_transform(entry, transform)
+                if _BODY_KEYS & set(entry):
+                    if body.fk_rig:
+                        parent = body.parents.get(body.control_bone(name))
+                        before = parents_before.get(parent, unreal.Transform())
+                        after = parents_after.get(parent, unreal.Transform())
+                        transform = _apply_body_terms(body, transform * before, entry) * after.inverse()
+                    else:
+                        transform = _apply_body_terms(body, transform, entry)
+                value.transform = transform
+            out[name] = value
+
+    # Switches first, so a limb switched in this pose follows its own controls.
+    ordered = [v for n, v in out.items() if types.get(n) in ("Bool", "Integer")] + \
+              [v for n, v in out.items() if types.get(n) not in ("Bool", "Integer")]
+    common.start()
+    keyed = LIBRARY.set_control_values(sequence, ordered, frame, role)
+    if keyed == 0:
+        common.fail("Nothing was keyed at frame %d" % frame)
+    return keyed
+
+
+def _angle_between(a, b):
+    length = a.length() * b.length()
+    if length < 1e-6:
+        return 0.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, a.dot(b) / length))))
+
+
+def _describe_frame(body, bones, summary_only):
+    """Where the body is at one frame, in body terms."""
+    at = {key: bones[bone] for key, bone in body.landmarks.items() if bone in bones}
+    rest = {key: body.rest[bone] for key, bone in body.landmarks.items()}
+    out = {}
+    if not summary_only:
+        out["positions"] = {key: body.to_body(t.translation) for key, t in sorted(at.items())}
+
+    feet = {}
+    for side in "lr":
+        lifts = [round(at[k].translation.z - rest[k].translation.z, 1) for k in ("ankle_" + side, "toes_" + side) if k in at]
+        if lifts:
+            feet[side] = {"lift": min(lifts), "heel_lift": lifts[0], "planted": min(lifts) < 2.0}
+    out["feet"] = feet
+
+    def facing(key):
+        if key not in at:
+            return None
+        delta = at[key].rotation * rest[key].rotation.inversed()
+        direction = delta.rotate_vector(body.forward)
+        flat = unreal.Vector(direction.x, direction.y, 0.0)
+        tip = round(math.degrees(math.asin(max(-1.0, min(1.0, -direction.dot(body.up))))), 1)
+        return {"turned_left": body.yaw_of(flat) if flat.length() > 1e-3 else 0.0, "tipped_down": tip}
+
+    out["facing"] = {key: facing(key) for key in ("pelvis", "chest", "head") if key in at}
+    if "pelvis" in at and "chest" in at:
+        spine = at["chest"].translation - at["pelvis"].translation
+        f, l, u = spine.dot(body.forward), spine.dot(body.left), spine.dot(body.up)
+        out["torso"] = {"bent_forward": round(math.degrees(math.atan2(f, u)), 1), "leaning_left": round(math.degrees(math.atan2(l, u)), 1)}
+
+    limbs = {}
+    for side in "lr":
+        for name, (a, b, c) in (("elbow", ("shoulder", "elbow", "hand")), ("knee", ("hip", "knee", "ankle"))):
+            keys = [k + "_" + side for k in (a, b, c)]
+            if all(k in at for k in keys):
+                angle = _angle_between(at[keys[0]].translation - at[keys[1]].translation, at[keys[2]].translation - at[keys[1]].translation)
+                limbs["%s_%s_bend" % (name, side)] = round(180.0 - angle, 1)
+        if "hand_" + side in at and "chest" in at:
+            limbs["hand_%s_from_chest" % side] = body.to_body(at["hand_" + side].translation - at["chest"].translation)
+    out["limbs"] = limbs
+
+    if "pelvis" in at:
+        support = [at["ankle_" + s].translation for s in "lr" if "ankle_" + s in at and feet.get(s, {}).get("planted")]
+        if not support:
+            support = [at["ankle_" + s].translation for s in "lr" if "ankle_" + s in at]
+        if support:
+            middle = unreal.Vector(sum(v.x for v in support) / len(support), sum(v.y for v in support) / len(support), 0.0)
+            offset = body.to_body(at["pelvis"].translation - middle)
+            out["balance"] = {"pelvis_over_feet": offset[:2], "pelvis_height": round(at["pelvis"].translation.z, 1),
+                              "feet_planted": [s for s in "lr" if feet.get(s, {}).get("planted")]}
+    return out
+
+
+@unreal.uclass()
+class AnimBenchMotionTools(unreal.ToolsetDefinition):
+    """AnimBench: animate a character yourself, from a description, in body terms. Use when making a motion by keying poses over
+    time (a jump, a wave, a punch, a bow, an idle, a walk or run cycle, a reaction...) and when checking what you made. Positions are
+    [forward, left, up] in centimetres from the character's origin on the floor, in the character's own directions (its facing in
+    its mesh's pose, the same at every frame). Turns are degrees: bend (the top tips forward), lean (the top tips to the character's
+    left) and twist (turns to the character's left). Start with get_character_frame, key the motion with key_poses (many frames
+    in one undo step), then check it with describe_pose. Read the AnimBench skill on animating from a description first."""
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def get_character_frame(sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """The character in body terms, for planning a motion: its axes in the rig's space, its standing pose (pelvis, chest, head,
+        shoulders, elbows, hands, hips, knees, ankles, toes as [forward, left, up] cm), limb lengths, which rig controls move each body
+        part, the controls that move the whole body, the IK/FK switches and their values now, the playback range and the frame rate.
+
+        Args:
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON.
+        """
+        sequence = common.resolve(sequence)
+        body = Body(sequence, role or "")
+        rest = {key: body.rest[bone].translation for key, bone in body.landmarks.items()}
+
+        def length(a, b):
+            return round((rest[a] - rest[b]).length(), 1) if a in rest and b in rest else None
+
+        lengths = {
+            "upper_arm": length("shoulder_l", "elbow_l"), "forearm": length("elbow_l", "hand_l"),
+            "thigh": length("hip_l", "knee_l"), "shin": length("knee_l", "ankle_l"),
+            "shoulder_width": length("shoulder_l", "shoulder_r"), "hip_width": length("hip_l", "hip_r"),
+        }
+        common.start()
+        infos = [c for c in LIBRARY.get_rig_controls(sequence, role or "") if c.keyable]
+        names = [str(c.name) for c in infos]
+        switches = [str(c.name) for c in infos if c.type == "Bool"]
+        switch_values = {}
+        if switches:
+            switch_values = {str(v.control): bool(v.number > 0.5)
+                             for v in LIBRARY.get_control_values(sequence, [unreal.Name(n) for n in switches], -1, role or "")}
+        whole_body = [n for n in names if any(t in n.lower() for t in ("body", "root", "global", "cog", "torso"))]
+        start, end, fps = LIBRARY.get_playback_range(sequence) or (0, 0, 0.0)
+        rig = LIBRARY.get_control_rig(sequence, role or "")
+        return common.to_json({
+            "axes_in_rig_space": {"forward": common.rounded([body.forward.x, body.forward.y, body.forward.z]),
+                                  "left": common.rounded([body.left.x, body.left.y, body.left.z]), "up": [0.0, 0.0, 1.0]},
+            "control_rig": common.asset_path(rig) or "Basic FK rig (one control per bone, keyed relative to its parent bone)",
+            "standing_pose": {key: body.to_body(v) for key, v in sorted(rest.items())},
+            "lengths_cm": {k: v for k, v in lengths.items() if v is not None},
+            "body_part_controls": body.landmark_controls(names),
+            "whole_body_controls": whole_body,
+            "switches_now": switch_values,
+            "playback_range": [start, end],
+            "frame_rate": fps,
+            "missing_body_parts": sorted(k for k in (["pelvis", "chest", "neck", "head"] + ["%s_%s" % (p, s)
+                                         for p in ("shoulder", "elbow", "hand", "hip", "knee", "ankle", "toes") for s in "lr"])
+                                         if k not in body.landmarks),
+        })
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def key_poses(poses: str, sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Keys a run of poses, frame by frame, in body terms (one undo step). The whole call is checked before anything is keyed.
+
+        Args:
+            poses: JSON list of poses, keyed in the order given. Each pose: "frame" (timeline frame), "controls" (object by control
+                name), and optionally "copy_from" (a frame: first key every control to its value there, to hold a pose or close a
+                loop) and "relative_to" (a frame: move and turn start from the controls' values there; default: copy_from, else this
+                frame as it is when this pose is reached, earlier poses of the call included). For a transform control give any of:
+                "move" [forward, left, up] cm from where it is; "to" [forward, left, up] cm from the character's origin on the floor;
+                "turn" {"bend", "lean", "twist"} degrees about its own pivot, in the character's directions. For a switch or other
+                number control give "value". Example: [{"frame": 0, "copy_from": 0}, {"frame": 8, "controls": {"body_ctrl": {"move":
+                [0, 0, -15]}, "spine_03_ctrl": {"turn": {"bend": 10}}}}, {"frame": 14, "controls": {"body_ctrl": {"move": [0, 0, 40]},
+                "foot_l_ik_ctrl": {"move": [0, 0, 30]}}}].
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: controls keyed per frame, and any frames outside the playback range.
+        """
+        sequence = common.resolve(sequence)
+        try:
+            wanted = json.loads(poses)
+        except ValueError as error:
+            raise ValueError("poses is not valid JSON: %s" % error)
+        if isinstance(wanted, dict):
+            wanted = [wanted]
+        if not isinstance(wanted, list) or not wanted:
+            raise ValueError('poses must be a JSON list of poses, for example [{"frame": 10, "controls": {"head_ctrl": {"turn": {"twist": 30}}}}].')
+        common.start()
+        controls = {str(c.name): c for c in LIBRARY.get_rig_controls(sequence, role or "")}
+        if not controls:
+            common.fail("The character has no Control Rig controls")
+        _check_poses(wanted, controls)
+        body = Body(sequence, role or "")
+        types = {name: info.type for name, info in controls.items()}
+        start, end, _ = LIBRARY.get_playback_range(sequence) or (0, 0, 0.0)
+
+        keyed = []
+        with unreal.ScopedEditorTransaction("AnimBench: Key Poses"):
+            for pose in wanted:
+                keyed.append({"frame": pose["frame"], "controls_keyed": _key_one_pose(body, sequence, role or "", pose, types)})
+        outside = sorted({p["frame"] for p in wanted if not start <= p["frame"] <= end})
+        result = {"keyed": keyed}
+        if outside:
+            result["outside_playback_range"] = {"frames": outside, "playback_range": [start, end],
+                                                "hint": "set_playback_range or fit_playback_range to include them"}
+        return common.to_json(result)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def describe_pose(frames: list[int], summary_only: bool = False, sequence: unreal.AnimBenchSequence | None = None,
+                      role: str | None = None) -> str:
+        """Where the body is at frames, in body terms, to check a motion: body part positions [forward, left, up] cm; each foot's lift
+        above where it stands at rest (0: flat on the floor, negative: through it) and whether it is planted; which way the pelvis,
+        chest and head face (degrees turned left, tipped down); how far the torso bends and leans; elbow and knee bend (0: straight);
+        the hands from the chest; and balance (the pelvis over the feet). With several frames it also reports feet that slide while
+        planted, feet through the floor and the fastest body part. The playhead does not move.
+
+        Args:
+            frames: Timeline frames (at most 120). An empty list describes the playhead's frame.
+            summary_only: True to leave out the body part positions.
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON by frame, then "checks" when there are several frames.
+        """
+        sequence = common.resolve(sequence)
+        frames = list(frames) or [LIBRARY.get_current_frame(sequence)]
+        if len(frames) > 120:
+            raise ValueError("Describe at most 120 frames at a time (for a long motion, every second or third frame is enough).")
+        body = Body(sequence, role or "")
+        wanted_bones = sorted(set(body.landmarks.values()))
+        frames = sorted(set(int(f) for f in frames))
+        at = {f: body.bones_at(f, wanted_bones) for f in frames}
+        result = {"frames": {str(f): _describe_frame(body, at[f], summary_only) for f in frames}}
+        if len(frames) > 1:
+            _, _, fps = LIBRARY.get_playback_range(sequence) or (0, 0, 30.0)
+            fps = fps or 30.0
+            slides, through_floor, fastest = [], [], (0.0, None, None)
+            for a, b in zip(frames, frames[1:]):
+                feet_a, feet_b = result["frames"][str(a)]["feet"], result["frames"][str(b)]["feet"]
+                for side in "lr":
+                    key = "toes_" + side if "toes_" + side in body.landmarks else "ankle_" + side
+                    if key not in body.landmarks or not feet_a.get(side, {}).get("planted") or not feet_b.get(side, {}).get("planted"):
+                        continue
+                    bone = body.landmarks[key]
+                    move = at[b][bone].translation - at[a][bone].translation
+                    slide = unreal.Vector(move.x, move.y, 0.0).length()
+                    if slide > 1.0:
+                        slides.append({"foot": side, "from": a, "to": b, "cm": round(slide, 1)})
+                for key, bone in body.landmarks.items():
+                    speed = (at[b][bone].translation - at[a][bone].translation).length() * fps / (b - a)
+                    if speed > fastest[0]:
+                        fastest = (speed, key, [a, b])
+            for f in frames:
+                for side, foot in result["frames"][str(f)]["feet"].items():
+                    if foot["lift"] < -2.0:
+                        through_floor.append({"frame": f, "foot": side, "cm": foot["lift"]})
+            result["checks"] = {"planted_feet_sliding": slides, "feet_through_floor": through_floor,
+                                "fastest": {"body_part": fastest[1], "frames": fastest[2], "cm_per_second": round(fastest[0])}}
+        return common.to_json(result)
+
+
+TOOLSET_CLASSES = [AnimBenchSequenceTools, AnimBenchPoseTools, AnimBenchGroupAndLibraryTools, AnimBenchMotionTools]
 TOOLSET_NAMES = [cls.__name__ for cls in TOOLSET_CLASSES]
 registration = Registration(TOOLSET_CLASSES)

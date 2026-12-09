@@ -106,6 +106,24 @@ struct FAnimBenchControlValue
 	FString Type;
 };
 
+/** Where a bone of the character is at a frame (GetBoneTransforms). */
+USTRUCT(BlueprintType)
+struct FAnimBenchBoneTransform
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FName Name;
+
+	/** Its parent bone (None for the root). */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FName Parent;
+
+	/** In the mesh's space: centimetres from the character's origin, Z up (the same space as a rig's transform controls). */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FTransform Transform;
+};
+
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
 UCLASS()
 class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunctionLibrary
@@ -420,6 +438,14 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
 	static int32 SetControlValues(UAnimBenchSequence* Sequence, const TArray<FAnimBenchControlValue>& Values, int32 Frame = -1, FName Role = NAME_None);
+
+	/**
+	 * Where the character's bones are at a timeline frame (-1: the playhead's frame), with the base animation and all keys applied: Bones
+	 * (empty: every bone), each with its parent, in the mesh's space. bReferencePose: the mesh's own pose instead (no animation, no
+	 * keys; Frame is ignored). The playhead does not move. Empty when a bone is unknown.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static TArray<FAnimBenchBoneTransform> GetBoneTransforms(UAnimBenchSequence* Sequence, const TArray<FName>& Bones, int32 Frame = -1, bool bReferencePose = false, FName Role = NAME_None);
 
 	/** Selects controls in the tab (bAdd: adds them to the selection). Returns how many of them the rig has. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")

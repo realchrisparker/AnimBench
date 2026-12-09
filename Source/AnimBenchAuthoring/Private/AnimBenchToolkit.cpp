@@ -4746,6 +4746,82 @@ TArray<int32> FAnimBenchToolkit::GetKeyedFrames(const TArray<FName>& Controls) c
 	return Frames;
 }
 
+bool FAnimBenchToolkit::GetBoneTransforms(const TArray<FName>& Bones, int32 Frame, bool bReferencePose, TArray<FAnimBenchBoneTransform>& OutBones, FText& OutError)
+{
+	OutBones.Reset();
+	USkeletalMeshComponent* MeshComponent = GetPreviewMeshComponent();
+	const USkeletalMesh* Mesh = MeshComponent ? MeshComponent->GetSkeletalMeshAsset() : nullptr;
+	if (!Mesh || !Sequencer.IsValid())
+	{
+		OutError = LOCTEXT("BonesNoCharacter", "The character has no mesh yet.");
+		return false;
+	}
+	const FReferenceSkeleton& RefSkeleton = Mesh->GetRefSkeleton();
+	TArray<int32> Indices;
+	if (Bones.IsEmpty())
+	{
+		for (int32 Index = 0; Index < RefSkeleton.GetNum(); ++Index)
+		{
+			Indices.Add(Index);
+		}
+	}
+	for (const FName& Bone : Bones)
+	{
+		const int32 Index = RefSkeleton.FindBoneIndex(Bone);
+		if (Index == INDEX_NONE)
+		{
+			OutError = FText::Format(LOCTEXT("BonesUnknown", "{0} is not a bone of {1}."), FText::FromName(Bone), FText::FromString(Mesh->GetName()));
+			return false;
+		}
+		Indices.Add(Index);
+	}
+
+	if (bReferencePose)
+	{
+		// The mesh's own pose, before any animation: parents come before their children in a reference skeleton.
+		const TArray<FTransform>& Local = RefSkeleton.GetRefBonePose();
+		TArray<FTransform> ComponentSpace;
+		ComponentSpace.SetNum(Local.Num());
+		for (int32 Index = 0; Index < Local.Num(); ++Index)
+		{
+			const int32 ParentIndex = RefSkeleton.GetParentIndex(Index);
+			ComponentSpace[Index] = ParentIndex != INDEX_NONE ? Local[Index] * ComponentSpace[ParentIndex] : Local[Index];
+		}
+		for (const int32 Index : Indices)
+		{
+			FAnimBenchBoneTransform& Out = OutBones.AddDefaulted_GetRef();
+			Out.Name = RefSkeleton.GetBoneName(Index);
+			const int32 ParentIndex = RefSkeleton.GetParentIndex(Index);
+			Out.Parent = ParentIndex != INDEX_NONE ? RefSkeleton.GetBoneName(ParentIndex) : NAME_None;
+			Out.Transform = ComponentSpace[Index];
+		}
+		return true;
+	}
+
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	const bool bMove = Frame >= 0 && Frame != GetCurrentFrame();
+	if (bMove)
+	{
+		const UMovieScene* MovieScene = Sequence->GetMovieScene();
+		Sequencer->SetLocalTimeDirectly(FFrameRate::TransformTime(FFrameTime(Frame), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()), /*bEvaluate*/ false);
+	}
+	EvaluateCharacterNow();
+	for (const int32 Index : Indices)
+	{
+		FAnimBenchBoneTransform& Out = OutBones.AddDefaulted_GetRef();
+		Out.Name = RefSkeleton.GetBoneName(Index);
+		const int32 ParentIndex = RefSkeleton.GetParentIndex(Index);
+		Out.Parent = ParentIndex != INDEX_NONE ? RefSkeleton.GetBoneName(ParentIndex) : NAME_None;
+		Out.Transform = MeshComponent->GetSocketTransform(Out.Name, RTS_Component);
+	}
+	if (bMove)
+	{
+		Sequencer->SetLocalTimeDirectly(SavedTime, /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+	}
+	return true;
+}
+
 int32 FAnimBenchToolkit::RemoveKeys(const TArray<int32>& Frames, const TArray<FName>& Controls)
 {
 	UMovieSceneControlRigParameterSection* Section = nullptr;

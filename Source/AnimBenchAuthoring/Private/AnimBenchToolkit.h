@@ -26,6 +26,7 @@ class UControlRig;
 class UControlRigPoseAsset;
 class UMovieSceneControlRigParameterSection;
 class UMovieSceneControlRigParameterTrack;
+struct FAnimBenchBoneTransform;
 struct FAnimBenchControlInfo;
 struct FAnimBenchControlValue;
 struct FRigControlElement;
@@ -293,6 +294,11 @@ public:
 	TArray<int32> GetKeyedFrames(const TArray<FName>& Controls) const;
 	/** Removes the keys of Controls (empty: every control) on Frames, as one undoable step. Returns how many keys were removed. */
 	int32 RemoveKeys(const TArray<int32>& Frames, const TArray<FName>& Controls);
+	/**
+	 * Where the active character's bones are at a timeline frame (Bones empty: every bone), in the mesh's space, in skeleton order. The
+	 * playhead is put back afterwards. False with OutError when a bone is unknown or there is no character.
+	 */
+	bool GetBoneTransforms(const TArray<FName>& Bones, int32 Frame, bool bReferencePose, TArray<FAnimBenchBoneTransform>& OutBones, FText& OutError);
 
 	/** How many onion skin ghosts are shown, and how many trajectory points are drawn (for scripts and tests). */
 	void GetViewAidCounts(int32& OutGhosts, int32& OutTrajectoryPoints) const;
