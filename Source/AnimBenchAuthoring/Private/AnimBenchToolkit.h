@@ -418,6 +418,11 @@ public:
 	 * The export checks do not run here. Stops at the first failure (OutError). Returns the exported animations.
 	 */
 	TArray<UAnimSequence*> ExportLayers(const FString& PackageName, const TArray<int32>& Layers, bool bReport, FText& OutError);
+	/**
+	 * Layers > Start In-betweening: a new layer, held still on the key poses from StartFrame to EndFrame (INDEX_NONE: the playback
+	 * range), for keying the frames between them. One undoable step. Returns its index, or INDEX_NONE with OutError.
+	 */
+	int32 StartInbetweening(int32 StartFrame, int32 EndFrame, const FString& Name, FText& OutError);
 
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
@@ -469,6 +474,9 @@ private:
 	TSharedRef<SWidget> MakeLayersMenu();
 	void MakeVariationsFromMenu();
 	void ExportLayersFromMenu();
+	void StartInbetweeningFromMenu();
+	/** A new additive layer section on top of Track, named Name; new keys go to it. Call in a transaction. */
+	UMovieSceneControlRigParameterSection* CreateLayerSection(class UMovieSceneControlRigParameterTrack& Track, const FString& Name);
 	/** The active character's rig track, or null. */
 	class UMovieSceneControlRigParameterTrack* GetRigTrack() const;
 	/** The active character's rig sections: [0] is Base, then the layers in their timeline rows. Empty without a rig track. */

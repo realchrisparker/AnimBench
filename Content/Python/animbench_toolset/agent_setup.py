@@ -15,6 +15,7 @@ END = "<!-- AnimBench agent instructions: end -->"
 TOOLSET_PREFIX = "animbench_toolset.toolsets."
 SKILL_TOOLSET = "ToolsetRegistry.AgentSkillToolset"
 SKILL_PATH = "/AnimBench/Python/animbench_toolset/skills_PY.AnimBenchAnimateFromDescriptionSkill"
+INBETWEEN_SKILL_PATH = "/AnimBench/Python/animbench_toolset/skills_PY.AnimBenchInbetweenSkill"
 
 INSTRUCTIONS = """\
 ## AnimBench: character animation in the Unreal Editor
@@ -29,7 +30,7 @@ with `list_toolsets`, `describe_toolset` and `call_tool` (`toolset_name`, `tool_
 
 1. **See what is open:** `call_tool` with toolset_name `{prefix}AnimBenchSequenceTools`, tool_name `list_open_sequences`. Then
    `get_sequence_info` (leave out `sequence` to use the one open in a tab).
-2. **Find the tools:** `describe_toolset` on any of these five:
+2. **Find the tools:** `describe_toolset` on any of these six:
    - `{prefix}AnimBenchSequenceTools`: create, open and set up sequences, base animations, playback range, checks, export.
    - `{prefix}AnimBenchPoseTools`: read and key controls, copy, paste and mirror poses, tween, remove keys.
    - `{prefix}AnimBenchGroupAndLibraryTools`: Control Groups and the Pose Library.
@@ -37,12 +38,14 @@ with `list_toolsets`, `describe_toolset` and `call_tool` (`toolset_name`, `tool_
      `describe_pose`).
    - `{prefix}AnimBenchLayerTools`: layers on top of the animation's own keys, and variations of an animation
      (`make_variations`, `solo_layer`, `export_layers`).
+   - `{prefix}AnimBenchInbetweenTools`: in-between the animator's key poses on a layer of its own (`start_inbetweening`,
+     `review_motion`).
 3. **Before you animate**, read AnimBench's skill: `call_tool` with toolset_name `{skill_toolset}`, tool_name `GetSkills`,
-   arguments `{{"SkillPaths": ["{skill_path}"]}}`.
+   arguments `{{"SkillPaths": ["{skill_path}"]}}`. Before you in-between key poses, read `{inbetween_skill_path}` the same way.
 
 Every AnimBench tool edit is an ordinary edit in the open tab: the user sees it and can undo it with Ctrl+Z. If `list_toolsets`
 shows no AnimBench toolsets, the editor needs the Python Editor Script Plugin and Toolset Registry plugins on.
-""".format(prefix=TOOLSET_PREFIX, skill_toolset=SKILL_TOOLSET, skill_path=SKILL_PATH)
+""".format(prefix=TOOLSET_PREFIX, skill_toolset=SKILL_TOOLSET, skill_path=SKILL_PATH, inbetween_skill_path=INBETWEEN_SKILL_PATH)
 
 
 def project_dir():

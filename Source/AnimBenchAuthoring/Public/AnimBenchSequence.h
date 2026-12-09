@@ -125,6 +125,16 @@ struct ANIMBENCHAUTHORING_API FAnimBenchPreviewCamera
 	float FieldOfView = 90.0f;
 };
 
+/** Timeline frames (the key poses an in-betweens layer is held still on). */
+USTRUCT()
+struct ANIMBENCHAUTHORING_API FAnimBenchFrameList
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<int32> Frames;
+};
+
 /**
  * A mesh shown attached to the character in the AnimBench viewport, such as a weapon in the hand or a shield on the arm. Only for the
  * view: it is not keyed, not exported, and the skeleton and mesh are not changed.
@@ -345,6 +355,13 @@ public:
 	 */
 	UPROPERTY()
 	TMap<TObjectPtr<UMovieSceneSection>, FString> LayerNames;
+
+	/**
+	 * The in-betweens layers (issue #32, Start In-betweening) and the key poses each is held still on: what is keyed on such a layer
+	 * changes only the frames between them.
+	 */
+	UPROPERTY()
+	TMap<TObjectPtr<UMovieSceneSection>, FAnimBenchFrameList> InbetweenKeyPoses;
 
 	/** How many characters there are: 1, or 2 for a paired animation. */
 	int32 GetNumRoles() const { return 1 + OtherRoles.Num(); }

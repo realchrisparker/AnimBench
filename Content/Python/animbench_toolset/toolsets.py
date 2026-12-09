@@ -10,7 +10,7 @@ import unreal
 import toolset_registry
 from toolset_registry.registration import Registration
 
-from animbench_toolset import common
+from animbench_toolset import common, inbetween
 from animbench_toolset.common import LIBRARY
 from animbench_toolset.body import Body
 
@@ -829,13 +829,26 @@ class AnimBenchGroupAndLibraryTools(unreal.ToolsetDefinition):
         return pose.get_path_name()
 
 
-_POSE_KEYS = {"frame", "controls", "copy_from", "relative_to"}
-_ENTRY_KEYS = {"move", "to", "turn", "value", "location", "rotation", "scale"}
+_POSE_KEYS = {"frame", "controls", "copy_from", "relative_to", "between"}
+_ENTRY_KEYS = {"move", "to", "turn", "value", "location", "rotation", "scale", "amount"}
 _BODY_KEYS = {"move", "to", "turn"}
 
 
 def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _check_between(where, between):
+    if not isinstance(between, dict) or set(between) != {"from", "to", "amount"}:
+        raise ValueError('%s: between must be {"from": frame, "to": frame, "amount": 0 to 1}, got %r.' % (where, between))
+    if not _is_int(between["from"]) or not _is_int(between["to"]):
+        raise ValueError("%s: between's from and to must be whole-number frames." % where)
+    if not _is_number(between["amount"]) or not -1.0 <= between["amount"] <= 2.0:
+        raise ValueError("%s: between's amount must be a number from -1 to 2 (0: the from pose, 1: the to pose)." % where)
 
 
 def _check_poses(poses, controls):
@@ -846,18 +859,22 @@ def _check_poses(poses, controls):
             raise ValueError("%s must be an object with frame and controls." % where)
         unknown = set(pose) - _POSE_KEYS
         if unknown:
-            raise ValueError("%s has unknown keys %s (use frame, controls, copy_from, relative_to)." % (where, sorted(unknown)))
+            raise ValueError("%s has unknown keys %s (use frame, controls, copy_from, relative_to, between)." % (where, sorted(unknown)))
         if not _is_int(pose.get("frame")):
             raise ValueError("%s needs a whole-number frame." % where)
         where = "Pose at frame %d" % pose["frame"]
         for key in ("copy_from", "relative_to"):
             if key in pose and not _is_int(pose[key]):
                 raise ValueError("%s: %s must be a whole-number frame." % (where, key))
+        if "between" in pose:
+            if "copy_from" in pose:
+                raise ValueError("%s has both copy_from and between; give one." % where)
+            _check_between(where, pose["between"])
         entries = pose.get("controls", {})
         if not isinstance(entries, dict):
             raise ValueError("%s: controls must be an object by control name." % where)
-        if not entries and "copy_from" not in pose:
-            raise ValueError("%s keys nothing: give controls, or copy_from to repeat another frame's pose." % where)
+        if not entries and "copy_from" not in pose and "between" not in pose:
+            raise ValueError("%s keys nothing: give controls, copy_from to repeat another frame's pose, or between for a breakdown." % where)
         for name, entry in entries.items():
             info = controls.get(name)
             if info is None:
@@ -868,7 +885,14 @@ def _check_poses(poses, controls):
                 raise ValueError('%s: %s needs an object, for example {"move": [0, 0, 10]}.' % (where, name))
             unknown = set(entry) - _ENTRY_KEYS
             if unknown:
-                raise ValueError("%s: %s has unknown keys %s (use move, to, turn, value)." % (where, name, sorted(unknown)))
+                raise ValueError("%s: %s has unknown keys %s (use move, to, turn, value, amount)." % (where, name, sorted(unknown)))
+            if "amount" in entry:
+                if "between" not in pose:
+                    raise ValueError("%s: %s has an amount, which needs the pose's between." % (where, name))
+                if not _is_number(entry["amount"]) or not -1.0 <= entry["amount"] <= 2.0:
+                    raise ValueError("%s: %s's amount must be a number from -1 to 2." % (where, name))
+                if info.type in common.NUMBER_TYPES:
+                    raise ValueError("%s: %s is a %s control: between blends transform controls only." % (where, name, info.type))
             if info.type in common.NUMBER_TYPES:
                 if set(entry) != {"value"}:
                     raise ValueError('%s: %s is a %s control: give only "value".' % (where, name, info.type))
@@ -877,6 +901,26 @@ def _check_poses(poses, controls):
                     raise ValueError("%s: %s is a %s control: use move, to or turn, not value." % (where, name, info.type))
                 if "move" in entry and "to" in entry:
                     raise ValueError("%s: %s has both move and to; give one." % (where, name))
+
+
+def _check_inbetweens_layer(sequence, role, poses, types):
+    """On an in-betweens layer, the key poses stay as the animator made them: refuses keys on them (and on switches)."""
+    layer = inbetween.key_layer(sequence, role)
+    key_poses = set(layer.key_poses) if layer is not None else set()
+    if not key_poses:
+        return
+    for pose in poses:
+        if pose["frame"] in key_poses:
+            raise ValueError("Frame %d is one of the key poses %s fills between (%s): keying it there would change the animator's pose. "
+                             "Key the frames between the key poses; to change a key pose itself, key on Base (set_layer Base "
+                             "keys_go_here)." % (pose["frame"], layer.name, ", ".join(str(f) for f in sorted(key_poses))))
+        for name, entry in pose.get("controls", {}).items():
+            if types.get(name) in common.NUMBER_TYPES:
+                raise ValueError("Frame %d: %s is a %s control; switches and number controls are keyed on Base, not on %s."
+                                 % (pose["frame"], name, types[name], layer.name))
+        if "copy_from" in pose and any(t in common.NUMBER_TYPES for t in types.values()):
+            raise ValueError("Frame %d: copy_from keys every control, switches included; on %s use between instead (amount 0 or 1 "
+                             "repeats one pose)." % (pose["frame"], layer.name))
 
 
 def _copy_value(source):
@@ -915,6 +959,31 @@ def _key_one_pose(body, sequence, role, pose, types):
             common.fail("Could not read the pose at frame %d" % copy_from)
         for value in copied:
             out[str(value.control)] = _copy_value(value)
+
+    blended = 0
+    between = pose.get("between")
+    if between is not None:
+        # A breakdown: every transform control keyed between the two poses (a control's own amount if it has one), then the
+        # controls' moves and turns start from there.
+        common.start()
+        poses = [{str(v.control): v for v in LIBRARY.get_control_values(sequence, [], f, role)} for f in (between["from"], between["to"])]
+        if not poses[0] or not poses[1]:
+            common.fail("Could not read the poses at frames %d and %d" % (between["from"], between["to"]))
+        values = []
+        for name, first in poses[0].items():
+            if types.get(name) in common.NUMBER_TYPES or name not in poses[1]:
+                continue
+            amount = float(entries.get(name, {}).get("amount", between["amount"]))
+            value = _copy_value(first)
+            value.transform = inbetween.blend_transform(first.transform, poses[1][name].transform, amount)
+            values.append(value)
+        common.start()
+        blended = LIBRARY.set_control_values(sequence, values, frame, role)
+        if blended == 0:
+            common.fail("Nothing was keyed at frame %d" % frame)
+        entries = {name: entry for name, entry in entries.items() if set(entry) - {"amount"}}
+        if not entries:
+            return blended
 
     if entries:
         common.start()
@@ -956,7 +1025,7 @@ def _key_one_pose(body, sequence, role, pose, types):
     keyed = LIBRARY.set_control_values(sequence, ordered, frame, role)
     if keyed == 0:
         common.fail("Nothing was keyed at frame %d" % frame)
-    return keyed
+    return max(keyed, blended)
 
 
 def _angle_between(a, b):
@@ -1096,7 +1165,12 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
                 "turn" {"bend", "lean", "twist"} degrees about its own pivot, in the character's directions. For a switch or other
                 number control give "value". Example: [{"frame": 0, "copy_from": 0}, {"frame": 8, "controls": {"body_ctrl": {"move":
                 [0, 0, -15]}, "spine_03_ctrl": {"turn": {"bend": 10}}}}, {"frame": 14, "controls": {"body_ctrl": {"move": [0, 0, 40]},
-                "foot_l_ik_ctrl": {"move": [0, 0, 30]}}}].
+                "foot_l_ik_ctrl": {"move": [0, 0, 30]}}}]. For a breakdown give "between": {"from": frame, "to": frame, "amount":
+                0 to 1}: every transform control is first keyed that far from the from pose to the to pose (0.5 halfway; below 1 favours
+                from, above 0 favours to; beyond 0..1 overshoots), then its move and turn start from there; a control's own "amount"
+                lets it lag or lead, for example {"frame": 14, "between": {"from": 10, "to": 20, "amount": 0.5}, "controls":
+                {"hand_r_ik_ctrl": {"amount": 0.3, "move": [0, 0, 12]}}}. On an in-betweens layer (start_inbetweening) the key pose
+                frames cannot be keyed: key the frames between them.
             sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
             role: Which character (empty: the first).
 
@@ -1117,8 +1191,9 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
         if not controls:
             common.fail("The character has no Control Rig controls")
         _check_poses(wanted, controls)
-        body = Body(sequence, role or "")
         types = {name: info.type for name, info in controls.items()}
+        _check_inbetweens_layer(sequence, role, wanted, types)
+        body = Body(sequence, role or "")
         start, end, _ = LIBRARY.get_playback_range(sequence) or (0, 0, 0.0)
 
         keyed = []
@@ -1189,8 +1264,13 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
 
 
 def _layers_json(sequence, role):
-    return [{"index": l.index, "name": l.name, "on": l.on, "keys_go_here": l.keys_go_here, "keyed_frames": l.keyed_frames}
-            for l in LIBRARY.get_layers(sequence, role or "")]
+    layers = []
+    for l in LIBRARY.get_layers(sequence, role or ""):
+        info = {"index": l.index, "name": l.name, "on": l.on, "keys_go_here": l.keys_go_here, "keyed_frames": l.keyed_frames}
+        if list(l.key_poses):
+            info["key_poses"] = list(l.key_poses)
+        layers.append(info)
+    return layers
 
 
 def _names(text):
@@ -1399,6 +1479,72 @@ class AnimBenchLayerTools(unreal.ToolsetDefinition):
         return [a.get_path_name() for a in exported]
 
 
-TOOLSET_CLASSES = [AnimBenchSequenceTools, AnimBenchPoseTools, AnimBenchGroupAndLibraryTools, AnimBenchMotionTools, AnimBenchLayerTools]
+@unreal.uclass()
+class AnimBenchInbetweenTools(unreal.ToolsetDefinition):
+    """AnimBench: in-between the animator's key poses. Use when the user has keyed the main poses of a motion and asks you to fill,
+    in-between, smooth out or add breakdowns to the frames between them. start_inbetweening adds a layer held still on every key pose,
+    so your keys (key_poses, with between for breakdowns) change only the frames between them and the user can turn the layer off or
+    delete it; review_motion checks the result (paths in a straight line, everything moving at once, even spacing, pops, sliding feet,
+    overstretched limbs). Read the AnimBench in-betweening skill first: GetSkills in ToolsetRegistry.AgentSkillToolset with SkillPaths
+    ["/AnimBench/Python/animbench_toolset/skills_PY.AnimBenchInbetweenSkill"]."""
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def start_inbetweening(start: int = -1, end: int = -1, name: str | None = None, sequence: unreal.AnimBenchSequence | None = None,
+                           role: str | None = None) -> str:
+        """Adds a layer for in-betweening the key poses from start to end, held still on each key pose (the frames where a layer that
+        is on has a key, and start and end), so what you key on it changes only the frames between them. New keys go to it. One undo
+        step. Returns the key poses, the gaps between them and a review of the motion as it is now.
+
+        Args:
+            start: The first frame (-1 with end -1: the playback range).
+            end: The last frame.
+            name: The layer's name (leave out: In-betweens).
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: layer, name, key_poses, gaps ([from, to] pairs with frames between them), and review (as review_motion).
+        """
+        sequence = common.resolve(sequence)
+        common.start()
+        index = LIBRARY.start_inbetweening(sequence, int(start), int(end), name or "", role or "")
+        if index < 0:
+            common.fail("In-betweening could not start")
+        layer = list(LIBRARY.get_layers(sequence, role or ""))[index]
+        key_poses = list(layer.key_poses)
+        body = Body(sequence, role or "")
+        return common.to_json({
+            "layer": index, "name": layer.name, "key_poses": key_poses,
+            "gaps": [[a, b] for a, b in zip(key_poses, key_poses[1:]) if b - a >= 2],
+            "review": inbetween.review(body, sequence, role or "", key_poses[0], key_poses[-1], key_poses),
+        })
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def review_motion(start: int = -1, end: int = -1, sequence: unreal.AnimBenchSequence | None = None, role: str | None = None) -> str:
+        """Reviews the motion from start to end, gap by gap between the key poses, for what in-betweens fix: for each gap, how far each
+        body part travels, how far its path bows off a straight line (arc_cm), and when it is fastest; notes on paths in a straight
+        line, everything moving fastest at the same frame (no overlap) and even spacing; and problems over the range: one-frame pops,
+        planted feet sliding, feet through the floor and limbs stretched past their length. The playhead does not move.
+
+        Args:
+            start: The first frame (-1: the in-betweens layer's first key pose when keys go to one, else the playback range's start).
+            end: The last frame (-1: likewise). At most 300 frames.
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: key_poses, gaps (moving body parts and notes), problems and a summary.
+        """
+        sequence = common.resolve(sequence)
+        first, last = inbetween.review_range(sequence, role or "", int(start), int(end))
+        key_poses = inbetween.key_poses_between(sequence, role or "", first, last)
+        body = Body(sequence, role or "")
+        return common.to_json(inbetween.review(body, sequence, role or "", first, last, key_poses))
+
+
+TOOLSET_CLASSES = [AnimBenchSequenceTools, AnimBenchPoseTools, AnimBenchGroupAndLibraryTools, AnimBenchMotionTools, AnimBenchLayerTools,
+                   AnimBenchInbetweenTools]
 TOOLSET_NAMES = [cls.__name__ for cls in TOOLSET_CLASSES]
 registration = Registration(TOOLSET_CLASSES)

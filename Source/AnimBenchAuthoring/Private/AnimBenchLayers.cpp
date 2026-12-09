@@ -3,7 +3,8 @@
 // Layers and variations (issue #32, item 3). A layer is an additive section on the character's Control Rig track, above the first
 // section (Base): what it keys adds to Base, turning it off (the section's Active flag) takes the change away, and new keys go to the
 // track's Section To Key. Make Variations measures the animation (Base alone) on every frame, changes it a little and keys the result
-// on a new layer through KeyRigOutput, so it works the same on layered rigs and on the Basic FK rig.
+// on a new layer through KeyRigOutput, so it works the same on layered rigs and on the Basic FK rig. Start In-betweening (item 4)
+// adds a layer keyed to no change on every key pose, so keys on it (by hand or by an agent) change only the frames between them.
 
 #include "AnimBenchToolkit.h"
 #include "AnimBenchEditorDialogs.h"
@@ -35,6 +36,12 @@
 #include "Widgets/Layout/SBox.h"
 
 #define LOCTEXT_NAMESPACE "AnimBenchLayers"
+
+namespace AnimBenchToolkitPrivate
+{
+	/** The section's channels that hold a control's keys (AnimBenchToolkit.cpp). */
+	TArray<FMovieSceneChannel*> GetControlChannels(UMovieSceneControlRigParameterSection& Section, const FRigControlElement& Control);
+}
 
 namespace AnimBenchLayersPrivate
 {
@@ -219,8 +226,39 @@ TArray<FAnimBenchLayerInfo> FAnimBenchToolkit::GetLayers() const
 			}
 		}
 		Info.KeyedFrames = Frames.Num();
+		Info.Frames = Frames.Array();
+		Info.Frames.Sort();
+		if (const FAnimBenchFrameList* KeyPoses = Index > 0 ? Sequence->InbetweenKeyPoses.Find(Section) : nullptr)
+		{
+			Info.KeyPoses = KeyPoses->Frames;
+		}
 	}
 	return Layers;
+}
+
+UMovieSceneControlRigParameterSection* FAnimBenchToolkit::CreateLayerSection(UMovieSceneControlRigParameterTrack& Track, const FString& Name)
+{
+	Track.Modify();
+	Sequence->Modify();
+	int32 TopRow = 0;
+	for (const UMovieSceneSection* Section : Track.GetAllSections())
+	{
+		TopRow = FMath::Max(TopRow, Section->GetRowIndex());
+	}
+	// The track makes every section after its first additive; it fills in the rig's channels.
+	UMovieSceneControlRigParameterSection* Layer = Cast<UMovieSceneControlRigParameterSection>(Track.CreateNewSection());
+	if (!Layer)
+	{
+		return nullptr;
+	}
+	Layer->SetBlendType(EMovieSceneBlendType::Additive);
+	Layer->SetRange(TRange<FFrameNumber>::All());
+	Layer->SetRowIndex(TopRow + 1);
+	Track.AddSection(*Layer);
+	Track.SetSectionToKey(Layer);
+	ApplyHelperControlMask(&Track);
+	Sequence->LayerNames.Add(Layer, Name);
+	return Layer;
 }
 
 int32 FAnimBenchToolkit::AddLayer(const FString& Name)
@@ -231,38 +269,19 @@ int32 FAnimBenchToolkit::AddLayer(const FString& Name)
 		return INDEX_NONE;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("AddLayer", "Add Layer"));
-	Track->Modify();
-	Sequence->Modify();
-
-	int32 TopRow = 0;
-	for (const UMovieSceneSection* Section : Track->GetAllSections())
+	FString LayerName = Name.TrimStartAndEnd();
+	if (LayerName.IsEmpty())
 	{
-		TopRow = FMath::Max(TopRow, Section->GetRowIndex());
+		LayerName = FString::Printf(TEXT("Layer %d"), GetLayerSections().Num());
 	}
-	// The track makes every section after its first additive; it fills in the rig's channels.
-	UMovieSceneControlRigParameterSection* Layer = Cast<UMovieSceneControlRigParameterSection>(Track->CreateNewSection());
+	UMovieSceneControlRigParameterSection* Layer = CreateLayerSection(*Track, LayerName);
 	if (!Layer)
 	{
 		return INDEX_NONE;
 	}
-	Layer->SetBlendType(EMovieSceneBlendType::Additive);
-	Layer->SetRange(TRange<FFrameNumber>::All());
-	Layer->SetRowIndex(TopRow + 1);
-	Track->AddSection(*Layer);
-	Track->SetSectionToKey(Layer);
-	ApplyHelperControlMask(Track);
-
-	const int32 Index = GetLayerSections().IndexOfByKey(Layer);
-	FString LayerName = Name.TrimStartAndEnd();
-	if (LayerName.IsEmpty())
-	{
-		LayerName = FString::Printf(TEXT("Layer %d"), Index);
-	}
-	Sequence->LayerNames.Add(Layer, LayerName);
-
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
 	EvaluateCharacterNow();
-	return Index;
+	return GetLayerSections().IndexOfByKey(Layer);
 }
 
 bool FAnimBenchToolkit::RemoveLayer(int32 Layer)
@@ -283,6 +302,7 @@ bool FAnimBenchToolkit::RemoveLayer(int32 Layer)
 	}
 	Track->RemoveSection(*Section);
 	Sequence->LayerNames.Remove(Section);
+	Sequence->InbetweenKeyPoses.Remove(Section);
 	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemRemoved);
 	EvaluateCharacterNow();
 	return true;
@@ -612,26 +632,12 @@ TArray<int32> FAnimBenchToolkit::MakeVariations(const FAnimBenchVariationSetting
 		UsedNames.Add(LayerName);
 
 		// A new layer on top; new keys go to it.
-		Track->Modify();
-		Sequence->Modify();
-		int32 TopRow = 0;
-		for (const UMovieSceneSection* Section : Track->GetAllSections())
-		{
-			TopRow = FMath::Max(TopRow, Section->GetRowIndex());
-		}
-		UMovieSceneControlRigParameterSection* Layer = Cast<UMovieSceneControlRigParameterSection>(Track->CreateNewSection());
+		UMovieSceneControlRigParameterSection* Layer = CreateLayerSection(*Track, LayerName);
 		if (!Layer)
 		{
 			OutError = LOCTEXT("VariationsNoLayer", "Could not add a layer to the Control Rig track.");
 			break;
 		}
-		Layer->SetBlendType(EMovieSceneBlendType::Additive);
-		Layer->SetRange(TRange<FFrameNumber>::All());
-		Layer->SetRowIndex(TopRow + 1);
-		Track->AddSection(*Layer);
-		Track->SetSectionToKey(Layer);
-		ApplyHelperControlMask(Track);
-		Sequence->LayerNames.Add(Layer, LayerName);
 		NewSections.Add(Layer);
 		// Only this variation is on while it is keyed (the others made before it are turned off).
 		for (UMovieSceneControlRigParameterSection* Other : NewSections)
@@ -728,6 +734,180 @@ TArray<int32> FAnimBenchToolkit::MakeVariations(const FAnimBenchVariationSetting
 	EvaluateCharacterNow();
 	Sequence->MarkPackageDirty();
 	return NewLayers;
+}
+
+//------------------------------------------------------------------------------------------------
+// In-betweening
+//------------------------------------------------------------------------------------------------
+
+int32 FAnimBenchToolkit::StartInbetweening(int32 StartFrame, int32 EndFrame, const FString& Name, FText& OutError)
+{
+	using namespace AnimBenchLayersPrivate;
+
+	UMovieSceneControlRigParameterTrack* Track = GetRigTrack();
+	UMovieSceneControlRigParameterSection* KeySection = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(KeySection);
+	if (!Track || !ControlRig || !Sequencer.IsValid())
+	{
+		OutError = LOCTEXT("InbetweenNoRig", "The character has no Control Rig.");
+		return INDEX_NONE;
+	}
+	if (StartFrame == INDEX_NONE && EndFrame == INDEX_NONE)
+	{
+		Sequence->GetPlaybackFrames(StartFrame, EndFrame);
+	}
+	if (EndFrame - StartFrame < 2)
+	{
+		OutError = FText::Format(LOCTEXT("InbetweenShortRange", "From frame {0} to frame {1} there is no frame between to fill: the range needs at least 3 frames."),
+			StartFrame, EndFrame);
+		return INDEX_NONE;
+	}
+
+	// The controls that hold the pose (switches and other number controls are keyed on Base).
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	TArray<FName> Controls;
+	for (const FName& ControlName : GetKeyableControls(*ControlRig, KeySection, /*bOnlySelected*/ false))
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(ControlName, ERigElementType::Control));
+		if (Control && IsPoseControl(*Control))
+		{
+			Controls.Add(ControlName);
+		}
+	}
+	if (Controls.IsEmpty())
+	{
+		OutError = LOCTEXT("InbetweenNoControls", "The rig has no transform control to in-between.");
+		return INDEX_NONE;
+	}
+
+	// The key poses, control by control: the first and last frames, and the frames between where a layer that is on has a key.
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const FFrameRate TickRate = MovieScene->GetTickResolution();
+	const FFrameRate DisplayRate = MovieScene->GetDisplayRate();
+	const auto ToTicks = [&](int32 Frame) { return FFrameRate::TransformTime(FFrameTime(Frame), DisplayRate, TickRate).RoundToFrame(); };
+	const TArray<UMovieSceneControlRigParameterSection*> Sections = GetLayerSections();
+	TMap<FName, TSet<int32>> ControlKeyPoses;
+	TSet<int32> AllKeyPoses = { StartFrame, EndFrame };
+	for (const FName& ControlName : Controls)
+	{
+		TSet<int32>& Frames = ControlKeyPoses.Add(ControlName, { StartFrame, EndFrame });
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(ControlName, ERigElementType::Control));
+		for (int32 Index = 0; Index < Sections.Num(); ++Index)
+		{
+			if (Index > 0 && !Sections[Index]->IsActive())
+			{
+				continue;
+			}
+			for (FMovieSceneChannel* Channel : AnimBenchToolkitPrivate::GetControlChannels(*Sections[Index], *Control))
+			{
+				TArray<FFrameNumber> Times;
+				Channel->GetKeys(TRange<FFrameNumber>::All(), &Times, nullptr);
+				for (const FFrameNumber& Time : Times)
+				{
+					const int32 Frame = FFrameRate::TransformTime(FFrameTime(Time), TickRate, DisplayRate).RoundToFrame().Value;
+					if (Frame > StartFrame && Frame < EndFrame)
+					{
+						Frames.Add(Frame);
+						AllKeyPoses.Add(Frame);
+					}
+				}
+			}
+		}
+	}
+	TArray<int32> KeyPoses = AllKeyPoses.Array();
+	KeyPoses.Sort();
+	bool bHasGap = false;
+	for (int32 Index = 1; Index < KeyPoses.Num(); ++Index)
+	{
+		bHasGap |= KeyPoses[Index] - KeyPoses[Index - 1] >= 2;
+	}
+	if (!bHasGap)
+	{
+		OutError = FText::Format(LOCTEXT("InbetweenNoGap", "Every frame from {0} to {1} is a key pose: there is nothing between them to fill."), StartFrame, EndFrame);
+		return INDEX_NONE;
+	}
+
+	// The pose at each key pose, measured before the layer exists (its first keys are fixed up below from these).
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	TMap<int32, TMap<FName, FTransform>> Targets;
+	for (const int32 Frame : KeyPoses)
+	{
+		TArray<FName> Here;
+		for (const FName& ControlName : Controls)
+		{
+			if (ControlKeyPoses[ControlName].Contains(Frame))
+			{
+				Here.Add(ControlName);
+			}
+		}
+		Sequencer->SetLocalTimeDirectly(FFrameTime(ToTicks(Frame)), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		Targets.Add(Frame, CaptureRigOutput(*ControlRig, Here));
+	}
+
+	TSet<FString> UsedNames;
+	for (int32 Index = 1; Index < Sections.Num(); ++Index)
+	{
+		UsedNames.Add(GetLayerName(Sections[Index], Index));
+	}
+	FString LayerName = Name.TrimStartAndEnd();
+	if (LayerName.IsEmpty())
+	{
+		LayerName = TEXT("In-betweens");
+		for (int32 Number = 2; UsedNames.Contains(LayerName); ++Number)
+		{
+			LayerName = FString::Printf(TEXT("In-betweens %d"), Number);
+		}
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("StartInbetweening", "Start In-betweening"));
+	UMovieSceneControlRigParameterSection* Layer = CreateLayerSection(*Track, LayerName);
+	if (!Layer)
+	{
+		OutError = LOCTEXT("InbetweenNoLayer", "Could not add a layer to the Control Rig track.");
+		return INDEX_NONE;
+	}
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemAdded);
+
+	// Held still: keyed to the pose that is already there, so the layer adds nothing at the key poses.
+	const auto KeyFrame = [&](const int32 Frame)
+	{
+		const TMap<FName, FTransform>& Pose = Targets[Frame];
+		TArray<FName> Names;
+		Pose.GetKeys(Names);
+		Sequencer->SetLocalTimeDirectly(FFrameTime(ToTicks(Frame)), /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+		KeyRigOutput(*ControlRig, Names, Pose);
+	};
+	for (const int32 Frame : KeyPoses)
+	{
+		KeyFrame(Frame);
+	}
+	// As in Make Variations: the first key of a layer made without an editor tick in between holds the whole value; keyed again, the difference.
+	KeyFrame(KeyPoses[0]);
+	Layer->MarkAsChanged();
+	Sequence->InbetweenKeyPoses.Add(Layer).Frames = KeyPoses;
+
+	Sequencer->SetLocalTimeDirectly(SavedTime, /*bEvaluate*/ false);
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::MovieSceneStructureItemsChanged);
+	EvaluateCharacterNow();
+	Sequence->MarkPackageDirty();
+	return GetLayerSections().IndexOfByKey(Layer);
+}
+
+void FAnimBenchToolkit::StartInbetweeningFromMenu()
+{
+	FText Error;
+	const int32 Layer = StartInbetweening(INDEX_NONE, INDEX_NONE, FString(), Error);
+	if (Layer == INDEX_NONE)
+	{
+		AnimBenchDialogs::Notify(Error, false);
+		return;
+	}
+	const TArray<FAnimBenchLayerInfo> Layers = GetLayers();
+	const int32 NumKeyPoses = Layers.IsValidIndex(Layer) ? Layers[Layer].KeyPoses.Num() : 0;
+	AnimBenchDialogs::Notify(FText::Format(LOCTEXT("InbetweenStarted", "{0} added, held still on {1} key poses: keys on it change only the frames between them. Key the in-betweens on it, or ask your AI agent to in-between the animation."),
+		FText::FromString(Layers.IsValidIndex(Layer) ? Layers[Layer].Name : FString()), NumKeyPoses), true);
 }
 
 //------------------------------------------------------------------------------------------------
@@ -896,11 +1076,15 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakeLayersMenu()
 		FSlateIcon(), FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { SoloLayer(0); }), HasLayers));
 	MenuBuilder.EndSection();
 
-	MenuBuilder.BeginSection("Variations", LOCTEXT("VariationsSection", "Variations"));
+	MenuBuilder.BeginSection("Variations", LOCTEXT("VariationsSection", "Variations and in-betweens"));
 	MenuBuilder.AddMenuEntry(LOCTEXT("MakeVariations", "Make Variations..."),
 		LOCTEXT("MakeVariationsTooltip", "Makes a few takes of this animation that differ a little (timing, size of the movements, a slow drift), each on its own layer, from Base alone. Good for idles and hit reactions."),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Duplicate"),
 		FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::MakeVariationsFromMenu), HasRig));
+	MenuBuilder.AddMenuEntry(LOCTEXT("StartInbetweening", "Start In-betweening"),
+		LOCTEXT("StartInbetweeningTooltip", "Adds an In-betweens layer for filling the frames between your key poses (over the playback range), by hand or by an AI agent: it is held still on every key pose, so what is keyed on it changes only the frames between them. Turn it off to compare, delete it to reject."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Plus"),
+		FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::StartInbetweeningFromMenu), HasRig));
 	MenuBuilder.AddMenuEntry(LOCTEXT("ExportLayers", "Export Layers..."),
 		LOCTEXT("ExportLayersTooltip", "Exports Base with each layer alone, one Animation Sequence per layer (AS_Idle_Variation1, AS_Idle_Variation2...)."),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Save"),

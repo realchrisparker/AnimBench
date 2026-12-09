@@ -1102,6 +1102,20 @@ TArray<UAnimSequence*> UAnimBenchEditorLibrary::ExportLayers(UAnimBenchSequence*
 	});
 }
 
+int32 UAnimBenchEditorLibrary::StartInbetweening(UAnimBenchSequence* Sequence, int32 StartFrame, int32 EndFrame, const FString& Name, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("StartInbetweening"), int32(INDEX_NONE), [&](FAnimBenchToolkit& Toolkit)
+	{
+		FText Error;
+		const int32 Layer = Toolkit.StartInbetweening(StartFrame, EndFrame, Name, Error);
+		if (Layer == INDEX_NONE)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("StartInbetweening: %s"), *Error.ToString());
+		}
+		return Layer;
+	});
+}
+
 TArray<UAnimBenchSequence*> UAnimBenchEditorLibrary::GetOpenSequences()
 {
 	TArray<UAnimBenchSequence*> Sequences;

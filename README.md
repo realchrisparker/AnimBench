@@ -12,7 +12,7 @@ AnimBench gives every animation its own asset and its own tab: the character, it
 - Notifies, sync markers and montage sections on the timeline; export to an Animation Sequence and Montage, with checks before export.
 - Paired animations: two characters on one timeline, Match to Other Character, one exported animation per character in a shared space.
 - Python scripting through `unreal.AnimBenchEditorLibrary`, including reading and keying single controls.
-- AI agents (experimental): toolsets for Unreal 5.8's AI Assistant and Unreal MCP server, so an agent can pose, key, mirror, tween, check and export in AnimBench, make variations, and animate a motion from a description in body terms, guided by an AnimBench agent skill. Every edit is undoable.
+- AI agents (experimental): toolsets for Unreal 5.8's AI Assistant and Unreal MCP server, so an agent can pose, key, mirror, tween, check and export in AnimBench, make variations, animate a motion from a description in body terms, and in-between your key poses on a layer of their own, guided by AnimBench agent skills. Every edit is undoable.
 - Script tools for the animation assets you already have: foot sync markers, move speed and footstep notifies on Animation Sequences, building Blend Spaces, and montage slots, virtual bones and blend profiles on Skeletons.
 - Editor only: nothing is added to your packaged game except the animations you export.
 

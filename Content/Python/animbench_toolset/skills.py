@@ -79,6 +79,58 @@ To give the user a motion to build on in another sequence: export_animation the 
 """
 
 
+_INBETWEEN = """\
+The animator has keyed the key poses: the poses that tell the story, at the frames they want. You fill the frames between them,
+the way an animator adds breakdowns and in-betweens, on a layer of your own. You never change a key pose or its timing.
+
+1. Start
+- get_sequence_info, then get_character_frame (the character's axes, which controls move each body part). Work in body terms:
+  [forward, left, up] cm from the character's origin on the floor.
+- start_inbetweening (the playback range, or start and end the user names). It adds a layer (In-betweens) held still on every key
+  pose, and new keys go to it. It returns the key poses, the gaps between them, and review: the motion as the plain curves make it.
+- describe_pose on the key poses (summary_only true) to see each pose: feet planted or lifted, facing, bends, balance.
+
+2. Plan each gap, before keying
+Say in a sentence what happens between the two key poses (a punch: the hips turn, the shoulder follows, the fist goes last and
+fastest). Then decide:
+- What leads and what follows. The hips and chest lead a whole-body action, the hand leads a reach, the eyes and head lead a turn.
+  Parts that follow (head, arms, hands) arrive 1 to 4 frames later and overshoot a little before settling (overlap,
+  follow-through). Nothing real starts and stops all at once.
+- The path. Hands, feet and the head travel on arcs, not straight lines: an arm swings round the shoulder, a stepping foot lifts in
+  the middle of the step (2 to 10 cm for a walk) and comes down heel first, the head bobs with the steps and dips through a turn.
+- The spacing. Slow out of a held pose and slow into the next (ease out, ease in), fast in the middle. A strike, a throw or a fall
+  speeds up into the contact and does not ease in; the recovery after it is slow. A body in the air is slow at the top and fast near
+  the floor.
+- Contacts and weight. A planted foot stays exactly where it is until it lifts. The weight goes over the standing foot before the
+  other foot lifts. Anticipation: a small move the other way before a big move.
+
+3. Key
+- The breakdown first: the one in-between that defines the gap, usually near its middle. key_poses with "between" keys every
+  transform control part way from the earlier key pose to the later one, then your moves and turns start from there:
+  {"frame": 14, "between": {"from": 10, "to": 20, "amount": 0.5}, "controls": {"hand_r_ik_ctrl": {"amount": 0.3, "move": [0, 0, 12]}}}
+  - amount sets the spacing: 0.5 halfway; 0.2 near the earlier pose (slow out of it); 0.8 near the later one (slow into it).
+  - A control's own amount makes it lag (lower) or lead (higher): the overlap. Above 1 overshoots the later pose.
+  - move and turn push a part off the straight line onto its arc, or add a lift, a dip or a twist.
+- Short gaps (6 frames or fewer) need one breakdown. Longer gaps need a key every 3 to 6 frames. Fewer keys give smoother curves;
+  the curves fill the frames between your keys.
+- Key only frames strictly between key poses: key_poses refuses a key pose's frame on this layer. Switches (IK/FK) are not keyed on
+  this layer. One key_poses call can hold every gap; it is one undo step.
+
+4. Review, then fix
+- review_motion (with no arguments it reviews the in-betweens layer's range). For each gap it gives how far each body part moves,
+  arc_cm (how far its path bows off a straight line) and the frame it is fastest, then notes: paths in a straight line, everything
+  fastest at the same frame (no overlap), even spacing. problems lists pops, planted feet sliding, feet through the floor and limbs
+  stretched past their length. Fix with more key_poses calls and review again. A planted foot that slides: key its control with the
+  same place on those frames (to with the value from describe_pose).
+- describe_pose on a few in-between frames to check the poses read well (balance, bends, facing).
+
+5. Hand back
+Tell the user the layer's name and what you did in each gap. They can turn the layer off to compare with the plain curves
+(set_layer on false), delete it to reject it, or keep it: export includes every layer that is on. To change a key pose itself, they
+key on Base; a new key pose needs a new start_inbetweening (the layer is held still on the key poses there were when it started).
+"""
+
+
 @agent_skill
 class AnimBenchAnimateFromDescriptionSkill(unreal.AgentSkill):
     """AnimBench: how to animate a character yourself from a description (a jump, a wave, a punch, an idle, a walk cycle...) with
@@ -88,4 +140,13 @@ class AnimBenchAnimateFromDescriptionSkill(unreal.AgentSkill):
     instructions = _ANIMATE_FROM_DESCRIPTION
 
 
-SKILL_CLASSES = [AnimBenchAnimateFromDescriptionSkill]
+@agent_skill
+class AnimBenchInbetweenSkill(unreal.AgentSkill):
+    """AnimBench: how to in-between an animator's key poses (fill the frames between them with breakdowns, arcs, overlap and spacing)
+    with AnimBenchInbetweenTools, on a layer the animator can turn off or delete, without changing the key poses. Read before
+    in-betweening, smoothing out or adding breakdowns to keyed poses."""
+
+    instructions = _INBETWEEN
+
+
+SKILL_CLASSES = [AnimBenchAnimateFromDescriptionSkill, AnimBenchInbetweenSkill]

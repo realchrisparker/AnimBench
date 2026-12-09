@@ -370,6 +370,8 @@ The defaults are subtle, for idles. For takes that clearly differ, try Timing 3,
 
 **Export Layers...** exports Base with each layer alone, one Animation Sequence per layer, named after the layer: `AS_Idle` gives `AS_Idle_Variation1`, `AS_Idle_Variation2` and so on. The export checks and export settings are the same as for **Export**. Afterwards, the layers are as they were.
 
+**Start In-betweening** adds a layer for filling the frames between your key poses, by hand or by an AI agent (see [Asking an agent to in-between](#asking-an-agent-to-in-between)). The layer, named In-betweens, is held still on every key pose over the playback range: the frames where a layer that is on has a key, and the first and last frames. So what you key on it changes only the frames between your key poses, and the poses themselves stay exactly as you made them. New keys go to it. Turn it off to compare with the plain curves, or delete it to reject it. It is held on the key poses there were when it started; after adding a key pose, start a new one.
+
 > Note: Epic's own "Anim Layers" panel is tied to Level Sequences and is not used here. The layering above is AnimBench's own.
 
 ## 8. Notifies, sync markers and montage sections
@@ -614,12 +616,13 @@ These are the Layers menu ([Layers and variations](#layers-and-variations)). Lay
 
 | Function | What it does |
 | --- | --- |
-| `get_layers(sequence)` | Base and each layer, each with `index`, `name`, `on`, `keys_go_here` and `keyed_frames`. |
+| `get_layers(sequence)` | Base and each layer, each with `index`, `name`, `on`, `keys_go_here`, `keyed_frames` (how many frames it keys), `frames` (which) and `key_poses` (for an in-betweens layer: the key poses it is held still on). |
 | `add_layer(sequence, name)` | Adds an empty layer on top (an empty name gives "Layer N"); new keys go to it. Returns its index. |
 | `remove_layer(sequence, layer)`, `rename_layer(sequence, layer, name)` | Delete Layer, and the layer's Name. Base cannot be deleted or renamed. |
 | `set_layer_on(sequence, layer, on)`, `solo_layer(sequence, layer)`, `set_key_layer(sequence, layer)` | The layer's On, Show Alone on Base (`0`: Show Base Alone) and Key on This Layer. |
 | `make_variations(sequence, settings)` | Make Variations with an `unreal.AnimBenchVariationSettings` (`count`, `timing`, `amplitude`, `drift`, `keep_feet`, `keep_start_and_end`, `key_every`, `seed`, `controls`). Returns the new layers' indices. |
 | `export_layers(sequence, package_name, layers)` | Export Layers without its Save dialog: one animation per layer (`[]`: every layer), named `package_name_<layer name>`. The export checks run first. Returns the exported animations. |
+| `start_inbetweening(sequence, start_frame=-1, end_frame=-1, name="")` | Start In-betweening from `start_frame` to `end_frame` (both -1: the playback range). Returns the new layer's index; `get_layers` gives its key poses. |
 
 ```python
 lib = unreal.AnimBenchEditorLibrary
@@ -809,7 +812,7 @@ Real bones cannot be added, removed or moved: they come from the mesh, which is 
 
 ## 15. Working with an AI agent (experimental)
 
-Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers five toolsets and an agent skill, so you can ask an agent things like:
+Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers six toolsets and two agent skills, so you can ask an agent things like:
 
 - "Lift the left foot 20 cm at frame 10 and key it."
 - "Put the right arm on IK and move the hand to the chest at frame 24."
@@ -819,6 +822,7 @@ Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugi
 - "Make a 2-second idle with a small weight shift that loops."
 - "Animate a jump forward: crouch, take off, land and settle."
 - "Make three variations of this idle and export them."
+- "I've keyed the main poses of this punch. In-between them."
 
 Everything the agent does is an ordinary AnimBench edit, the same as doing it by hand: you see it in the tab as it happens, and **Ctrl+Z** undoes it one step at a time.
 
@@ -829,7 +833,7 @@ Everything the agent does is an ordinary AnimBench edit, the same as doing it by
    - **Unreal MCP**, to let an agent outside the editor (a coding agent or an IDE that supports MCP) use it.
 2. Restart the editor. The Output Log then says `AnimBench: agent toolsets registered`.
 3. For Unreal MCP: in **Editor Preferences > Model Context Protocol**, turn on **Auto Start Server** (or type `ModelContextProtocol.StartServer` in the console). The server runs at `http://localhost:8000/mcp`. `ModelContextProtocol.GenerateClientConfig All` writes the configuration files for the agents Epic supports (type the command without `All` to see their names).
-4. For Unreal MCP: choose **Tools > Write Agent Instructions (AnimBench)**. An agent connected through Unreal MCP first sees only three general tools (`list_toolsets`, `describe_toolset`, `call_tool`), so it doesn't know AnimBench is there until it looks. This command adds a short AnimBench section to **AGENTS.md** and **CLAUDE.md** in your project folder, which agents read when they start: what an AnimBench Sequence is, how to see what is open in AnimBench, the five toolsets and where the skill is. It asks first. A missing file is made; the rest of an existing file is kept, and choosing the command again replaces the AnimBench section instead of adding another. Restart the agent afterwards.
+4. For Unreal MCP: choose **Tools > Write Agent Instructions (AnimBench)**. An agent connected through Unreal MCP first sees only three general tools (`list_toolsets`, `describe_toolset`, `call_tool`), so it doesn't know AnimBench is there until it looks. This command adds a short AnimBench section to **AGENTS.md** and **CLAUDE.md** in your project folder, which agents read when they start: what an AnimBench Sequence is, how to see what is open in AnimBench, the six toolsets and where the skills are. It asks first. A missing file is made; the rest of an existing file is kept, and choosing the command again replaces the AnimBench section instead of adding another. Restart the agent afterwards.
 
 These are Epic's experimental plugins. They may change in later engine versions. AnimBench works the same without them.
 
@@ -842,6 +846,7 @@ These are Epic's experimental plugins. They may change in later engine versions.
 | **AnimBenchGroupAndLibraryTools** | `list_control_groups`, `select_control_group`, `create_control_group`, `create_starter_control_groups`, `delete_control_group`, `list_library_poses`, `apply_library_pose`, `save_pose_to_library` |
 | **AnimBenchMotionTools** | `get_character_frame`, `key_poses`, `describe_pose` |
 | **AnimBenchLayerTools** | `list_layers`, `add_layer`, `set_layer`, `solo_layer`, `remove_layer`, `make_variations`, `export_layers` |
+| **AnimBenchInbetweenTools** | `start_inbetweening`, `review_motion` |
 
 Tools that take a sequence use the AnimBench Sequence open in a tab when none is given, so the agent works on what you are looking at. `get_control_values` and `set_control_values` are the functions of the same name in [section 13](#13-python-scripting): the agent reads where controls are, changes them and keys the result.
 
@@ -864,6 +869,17 @@ The agent can also make a motion itself from a description: it is the animator, 
 What you get is a blocked-in motion with the right beats and timing, not a finished animation. Work on it like any first pass: the tween tools, the Pose Library and your own keys.
 
 Use a rig made for animating (CR_Mannequin_Body, or one from **Create Control Rig**): on the Basic FK rig the motion tools work, but the feet cannot stay planted.
+
+### Asking an agent to in-between
+
+Key the poses that matter (the extremes, the contacts, the poses that tell the story) at the frames you want, then ask the agent to in-between them. It fills the frames between your key poses the way an animator adds breakdowns: what leads and what follows, the arcs that hands, feet and the head travel on, the spacing (slow out of a pose, fast through the middle, slow into the next), and planted feet that stay put. Your key poses and their timing never change.
+
+- `start_inbetweening` is **Layers > Start In-betweening** ([Layers and variations](#layers-and-variations)): a layer held still on every key pose. The agent keys only on it, so turning it off shows your plain curves again and deleting it takes the in-betweens away. On this layer `key_poses` refuses a key pose's frame and the IK/FK switches.
+- `key_poses` takes `between` for a breakdown: every control part way from one key pose to the next (`amount` 0.5: halfway; lower: closer to the first pose), with a control's own `amount` to make it lag or lead, then the usual moves and turns to put it on an arc.
+- `review_motion` tells the agent, gap by gap, how far each body part travels, how far its path bows off a straight line and when it is fastest. It notes paths in a straight line, everything moving fastest at the same frame (no overlap) and even spacing, and it finds pops, planted feet that slide, feet through the floor and limbs stretched past their length.
+- The skill `AnimBenchInbetweenSkill` tells the agent how to plan each gap, key the breakdowns, review and fix, and what to tell you at the end.
+
+The in-betweens come from the agent you connect, not from a model in AnimBench. Whether what it makes can be used commercially depends on that agent and its terms, so check them before you ship.
 
 ## 16. Packaging your game
 
@@ -896,6 +912,9 @@ Check that auto-key is on in the timeline toolbar. AnimBench turns it on when th
 
 **After switching to a mesh with a different skeleton, my keys are gone.**
 A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
+
+**A key pose I added after in-betweening does not look the way I keyed it.**
+The In-betweens layer is held still only on the key poses there were when it started, so its in-betweens still add to a key pose added later. Delete the layer and start in-betweening again (or ask the agent to), so the new key pose is held still too.
 
 **An agent connected through Unreal MCP says it can't see AnimBench, or takes screenshots instead.**
 Choose **Tools > Write Agent Instructions (AnimBench)** and restart the agent (see [Turning it on](#turning-it-on)). For an agent already running, say: "Use the Unreal MCP `list_toolsets` tool and the AnimBench toolsets; start with `list_open_sequences`."

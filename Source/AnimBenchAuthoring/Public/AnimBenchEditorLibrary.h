@@ -151,6 +151,17 @@ struct FAnimBenchLayerInfo
 	/** How many timeline frames have a key on this layer. */
 	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
 	int32 KeyedFrames = 0;
+
+	/** The timeline frames that have a key on this layer, in order. */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	TArray<int32> Frames;
+
+	/**
+	 * For an in-betweens layer (StartInbetweening): the key poses it is held still on, in order. Keys on it change only the frames
+	 * between them. Empty for other layers.
+	 */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	TArray<int32> KeyPoses;
 };
 
 /**
@@ -588,6 +599,16 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers", meta = (AutoCreateRefTerm = "Layers"))
 	static TArray<UAnimSequence*> ExportLayers(UAnimBenchSequence* Sequence, const FString& PackageName, const TArray<int32>& Layers, FName Role = NAME_None);
+
+	/**
+	 * Same as Layers > Start In-betweening: adds a layer for filling the frames between the key poses from StartFrame to EndFrame (-1
+	 * for both: the playback range). The key poses are the frames where a control has a key on a layer that is on, and StartFrame and
+	 * EndFrame; the new layer is held still there, control by control, so what is keyed on it changes only the frames between them.
+	 * New keys go to it. Name empty: "In-betweens". One undoable step. Returns the new layer's index (GetLayers gives its key poses),
+	 * -1 when it could not (the Output Log says why).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static int32 StartInbetweening(UAnimBenchSequence* Sequence, int32 StartFrame = -1, int32 EndFrame = -1, const FString& Name = TEXT(""), FName Role = NAME_None);
 
 	/** The AnimBench Sequences open in an AnimBench tab. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Scripting")
