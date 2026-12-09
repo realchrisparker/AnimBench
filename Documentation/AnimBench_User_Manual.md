@@ -782,6 +782,7 @@ Everything the agent does is an ordinary AnimBench edit, the same as doing it by
    - **Unreal MCP**, to let an agent outside the editor (a coding agent or an IDE that supports MCP) use it.
 2. Restart the editor. The Output Log then says `AnimBench: agent toolsets registered`.
 3. For Unreal MCP: in **Editor Preferences > Model Context Protocol**, turn on **Auto Start Server** (or type `ModelContextProtocol.StartServer` in the console). The server runs at `http://localhost:8000/mcp`. `ModelContextProtocol.GenerateClientConfig All` writes the configuration files for the agents Epic supports (type the command without `All` to see their names).
+4. For Unreal MCP: choose **Tools > Write Agent Instructions (AnimBench)**. An agent connected through Unreal MCP first sees only three general tools (`list_toolsets`, `describe_toolset`, `call_tool`), so it doesn't know AnimBench is there until it looks. This command adds a short AnimBench section to **AGENTS.md** and **CLAUDE.md** in your project folder, which agents read when they start: what an AnimBench Sequence is, how to see what is open in AnimBench, the four toolsets and where the skill is. It asks first. A missing file is made; the rest of an existing file is kept, and choosing the command again replaces the AnimBench section instead of adding another. Restart the agent afterwards.
 
 These are Epic's experimental plugins. They may change in later engine versions. AnimBench works the same without them.
 
@@ -846,6 +847,9 @@ Check that auto-key is on in the timeline toolbar. AnimBench turns it on when th
 
 **After switching to a mesh with a different skeleton, my keys are gone.**
 A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
+
+**An agent connected through Unreal MCP says it can't see AnimBench, or takes screenshots instead.**
+Choose **Tools > Write Agent Instructions (AnimBench)** and restart the agent (see [Turning it on](#turning-it-on)). For an agent already running, say: "Use the Unreal MCP `list_toolsets` tool and the AnimBench toolsets; start with `list_open_sequences`."
 
 ## 18. Known limitations
 

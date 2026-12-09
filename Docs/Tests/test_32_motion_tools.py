@@ -6,7 +6,9 @@
 #     finds the mannequin's axes, body parts and controls; key_poses keys a run of poses in body terms on CR_Mannequin_Body (move, to,
 #     turn with each sign, switches, copy_from) and the bones end up where asked, in one undo step; bad poses key nothing;
 #     describe_pose reports lift, facing, torso and the checks; key_poses on the Basic FK rig (keyed relative to parent bones);
-#   - the AnimBench agent skill is registered.
+#   - the AnimBench agent skill is registered, at the path the agent instructions give;
+#   - the agent instructions (AGENTS.md, CLAUDE.md) name real toolsets and tools, and writing them keeps the rest of a file, keeps
+#     its line ends and replaces the section instead of adding a second one (in a temporary folder, not the project).
 # It takes about half a minute, then shows the results. Delete /Game/_AnimBenchTest afterwards.
 #
 # AnimBench - Copyright (c) 2026 Job Studios. MIT License (see LICENSE).
@@ -331,6 +333,8 @@ def skill_check():
         path = next(k for k in listed if "AnimBenchAnimateFromDescription" in k)
     except (ValueError, StopIteration, AttributeError):
         return
+    from animbench_toolset import agent_setup
+    R.check("...at the path the agent instructions give", path == agent_setup.SKILL_PATH, path)
     result = unreal.ToolsetRegistry.execute_tool("ToolsetRegistry.AgentSkillToolset", "GetSkills", json.dumps({"SkillPaths": [path]}))
     S["skill_details"] = result
 
@@ -343,6 +347,56 @@ def skill_details_check():
     R.check("...and read its instructions", "key_poses" in text and "describe_pose" in text, (result.error or text)[:200])
 
 
+# ---- Agent instructions (AGENTS.md, CLAUDE.md) ---------------------------------------------------------------------------------
+
+def agent_instructions():
+    import re
+    import shutil
+    import tempfile
+    from animbench_toolset import agent_setup
+
+    text = agent_setup.INSTRUCTIONS
+    if not S.get("no_registry"):
+        from animbench_toolset import toolsets
+        names = toolsets.TOOLSET_NAMES
+        R.check("The agent instructions name every AnimBench toolset", all(n in text for n in names), str(names))
+        tools = {t for cls in toolsets.TOOLSET_CLASSES for t in dir(cls) if not t.startswith("_")}
+        named = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", text)) - {"list_toolsets", "describe_toolset", "call_tool", "toolset_name",
+                                                                   "tool_name"}
+        R.check("...and only tools that exist", named <= tools, str(sorted(named - tools)))
+        try:
+            agent_setup.register_menu()  # init_unreal.py already did this; again must be harmless
+            menu_error = ""
+        except Exception as error:
+            menu_error = str(error)
+        R.check("Tools > Write Agent Instructions (AnimBench) registers", not menu_error, menu_error)
+
+    folder = tempfile.mkdtemp(prefix="abagent")
+    try:
+        claude = os.path.join(folder, "CLAUDE.md")
+        with open(claude, "w", encoding="utf-8", newline="") as f:
+            f.write("# My project\r\n\r\nKeep this line.\r\n")
+        R.check("has_instructions is false before writing", not agent_setup.has_instructions(folder))
+        written = agent_setup.write_agent_instructions(folder)
+        R.check("write_agent_instructions writes AGENTS.md and CLAUDE.md", sorted(os.path.basename(p) for p in written) == ["AGENTS.md", "CLAUDE.md"],
+                str(written))
+        with open(claude, encoding="utf-8", newline="") as f:
+            first = f.read()
+        R.check("...keeps what CLAUDE.md had, and its CRLF line ends", first.startswith("# My project\r\n\r\nKeep this line.\r\n")
+                and "list_open_sequences" in first and "\n" not in first.replace("\r\n", ""), repr(first[:80]))
+        agent_setup.write_agent_instructions(folder)
+        with open(claude, encoding="utf-8", newline="") as f:
+            second = f.read()
+        R.check("...and writing again replaces the section (one copy, file unchanged)", second == first and second.count(agent_setup.BEGIN) == 1,
+                str(second.count(agent_setup.BEGIN)))
+        with open(os.path.join(folder, "AGENTS.md"), encoding="utf-8", newline="") as f:
+            agents = f.read()
+        R.check("...a new AGENTS.md has only the section", agents == agent_setup.section(), repr(agents[:80]))
+        R.check("has_instructions is true after writing", agent_setup.has_instructions(folder))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def finish():
     S["restore_folder"]()
     R.check("No asset outside the test folder changed", not abtest.dirty_outside("/Game/_AnimBenchTest"), str(abtest.dirty_outside("/Game/_AnimBenchTest")))
@@ -350,4 +404,5 @@ def finish():
 
 
 abtest.run_steps([setup, wait, wait, wait, bone_library, wait, motion_tools, wait, wait, motion_check, wait, wait, describe_check, undo, wait,
-                  undo_check, fk_rig, wait, wait, fk_key, wait, wait, fk_check, skill, wait, skill_check, wait, skill_details_check, finish])
+                  undo_check, fk_rig, wait, wait, fk_key, wait, wait, fk_check, skill, wait, skill_check, wait, skill_details_check,
+                  agent_instructions, finish])

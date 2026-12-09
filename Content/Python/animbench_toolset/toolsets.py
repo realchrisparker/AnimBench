@@ -27,7 +27,8 @@ _TWEEN_TOOLS = {
 
 @unreal.uclass()
 class AnimBenchSequenceTools(unreal.ToolsetDefinition):
-    """AnimBench: make and set up character animations in the Unreal Editor. Use when creating, opening or inspecting an AnimBench
+    """AnimBench: make and set up character animations in the Unreal Editor. Start here for anything about AnimBench: what the user
+    has open in AnimBench is list_open_sequences, and get_sequence_info describes it. Use when creating, opening or inspecting an AnimBench
     Sequence (an animation asset with its own editor tab: a character, a layered Control Rig, and a timeline), choosing its character
     mesh and Control Rig, putting an existing animation under the rig as a base layer, baking that animation into rig keys, setting the
     playback range or playhead, adding a second character for paired animations, running the export checks, or exporting the result
@@ -1025,7 +1026,8 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
     [forward, left, up] in centimetres from the character's origin on the floor, in the character's own directions (its facing in
     its mesh's pose, the same at every frame). Turns are degrees: bend (the top tips forward), lean (the top tips to the character's
     left) and twist (turns to the character's left). Start with get_character_frame, key the motion with key_poses (many frames
-    in one undo step), then check it with describe_pose. Read the AnimBench skill on animating from a description first."""
+    in one undo step), then check it with describe_pose. Read the AnimBench skill on animating from a description first: GetSkills in
+    ToolsetRegistry.AgentSkillToolset with SkillPaths ["/AnimBench/Python/animbench_toolset/skills_PY.AnimBenchAnimateFromDescriptionSkill"]."""
 
     @toolset_registry.tool_call
     @staticmethod
