@@ -29,7 +29,8 @@ $summary = Join-Path $projectDir "Saved\AnimBenchTests\summary.txt"
 if (Test-Path $summary) { Remove-Item $summary }
 
 $script = (Join-Path $tests "run_all.py").Replace("\", "/")
-$arguments = "`"$Project`" -ExecCmds=`"py $script --quit $($Only -join ' ')`" -nosplash"
+# Epic's Toolset Registry is turned on for test_32 (the agent toolsets); it is off by default in projects.
+$arguments = "`"$Project`" -ExecCmds=`"py $script --quit $($Only -join ' ')`" -EnablePlugins=ToolsetRegistry -nosplash"
 Write-Host "Starting the editor: $Project"
 $process = Start-Process $Editor -ArgumentList $arguments -PassThru
 if (-not $process.WaitForExit($TimeoutMinutes * 60 * 1000)) {

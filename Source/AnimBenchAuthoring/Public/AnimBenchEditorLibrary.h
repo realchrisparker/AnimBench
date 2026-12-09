@@ -49,6 +49,63 @@ enum class EAnimBenchCameraFollow : uint8
 	Bone
 };
 
+/** A control of a character's Control Rig (GetRigControls). */
+USTRUCT(BlueprintType)
+struct FAnimBenchControlInfo
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FName Name;
+
+	/** The control or other element it hangs under (None at the top). */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FName Parent;
+
+	/** Transform, EulerTransform, TransformNoScale, Position, Rotator, Scale, Float, Integer, Bool... */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	FString Type;
+
+	/** True when it can be keyed on the timeline (animatable and not masked out of the rig section). */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	bool bKeyable = false;
+
+	/** True when its shape is drawn in the viewport (an IK control is hidden while its limb is on FK, for example). */
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	bool bVisible = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "AnimBench")
+	bool bSelected = false;
+};
+
+/**
+ * What a control gives at a frame (GetControlValues), or what to key it to (SetControlValues).
+ *
+ * - On a rig made for animating (CR_Mannequin_Body, Create Control Rig), Transform is where a transform control is in the rig's space:
+ *   centimetres from the character's origin, Z up. Number is a channel's value (a float, an integer, a bool as 0 or 1).
+ * - On the Basic FK rig, Transform is the bone's transform relative to its parent bone, and Number is a curve's value.
+ */
+USTRUCT(BlueprintType)
+struct FAnimBenchControlValue
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench")
+	FName Control;
+
+	/** For transform, position, rotator and scale controls. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench")
+	FTransform Transform;
+
+	/** For float, integer and bool controls. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench")
+	float Number = 0.f;
+
+	/** The control's type (read only; ignored by SetControlValues). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "AnimBench")
+	FString Type;
+};
+
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
 UCLASS()
 class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunctionLibrary
@@ -331,6 +388,61 @@ public:
 	/** Sets the playback range (the export range) from the first key to the last. Undoable. False when there are no keys. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
 	static bool FitPlaybackRangeToKeys(UAnimBenchSequence* Sequence);
+
+	/** The playback range (what Export bakes) in timeline frames, and the timeline's frame rate. False when Sequence is None. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
+	static bool GetPlaybackRange(UAnimBenchSequence* Sequence, int32& OutStart, int32& OutEnd, float& OutFrameRate);
+
+	/** Sets the playback range (what Export bakes) in timeline frames, from Start to End (End is at least Start + 1). Undoable. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Playback")
+	static bool SetPlaybackRange(UAnimBenchSequence* Sequence, int32 Start, int32 End);
+
+	//--------------------------------------------------------------------------------------------
+	// Reading and keying single controls. These work on the character in the sequence's open tab.
+	//--------------------------------------------------------------------------------------------
+
+	/** Every control of the character's Control Rig: name, parent, type, whether it can be keyed, is shown and is selected. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static TArray<FAnimBenchControlInfo> GetRigControls(UAnimBenchSequence* Sequence, FName Role = NAME_None);
+
+	/**
+	 * What the rig gives Controls (empty: every keyable control) at a timeline frame (-1: the playhead's frame). The values are in the
+	 * spaces SetControlValues keys (see FAnimBenchControlValue). The playhead does not move. Empty when a control is unknown (the Output Log
+	 * says which).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static TArray<FAnimBenchControlValue> GetControlValues(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, int32 Frame = -1, FName Role = NAME_None);
+
+	/**
+	 * Keys controls at a timeline frame (-1: the playhead's frame) so the rig gives the values asked for, whatever is under the rig (an
+	 * animation clip, other keys). Values are in the spaces GetControlValues reads, so a value read, changed and given back keys the change.
+	 * One undoable step. The playhead moves to Frame. Returns how many controls were keyed.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static int32 SetControlValues(UAnimBenchSequence* Sequence, const TArray<FAnimBenchControlValue>& Values, int32 Frame = -1, FName Role = NAME_None);
+
+	/** Selects controls in the tab (bAdd: adds them to the selection). Returns how many of them the rig has. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static int32 SelectControls(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, bool bAdd = false, FName Role = NAME_None);
+
+	/** The timeline frames with a key on any of Controls (empty: on any control of the rig), in order. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static TArray<int32> GetKeyedFrames(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, FName Role = NAME_None);
+
+	/** Removes the rig keys of Controls (empty: every control) on the timeline Frames. One undoable step. Returns how many keys were removed. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Controls")
+	static int32 RemoveKeys(UAnimBenchSequence* Sequence, const TArray<int32>& Frames, const TArray<FName>& Controls, FName Role = NAME_None);
+
+	/** The AnimBench Sequences open in an AnimBench tab. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Scripting")
+	static TArray<UAnimBenchSequence*> GetOpenSequences();
+
+	/**
+	 * The last warning AnimBench wrote to the Output Log (why a call returned false or 0), and forgets it, so the next call starts clean.
+	 * Empty when there was none since the last time.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Scripting")
+	static FString TakeLastWarning();
 
 	/**
 	 * Onion skin settings of the AnimBench viewport (kept per user, for every AnimBench Sequence), the same as the Onion Skin toolbar

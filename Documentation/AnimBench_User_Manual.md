@@ -20,9 +20,10 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 12. [Project settings](#12-project-settings)
 13. [Python scripting](#13-python-scripting)
 14. [Scripting tools: sequences, blend spaces and skeletons](#14-scripting-tools-sequences-blend-spaces-and-skeletons)
-15. [Packaging your game](#15-packaging-your-game)
-16. [Troubleshooting](#16-troubleshooting)
-17. [Known limitations](#17-known-limitations)
+15. [Working with an AI agent (experimental)](#15-working-with-an-ai-agent-experimental)
+16. [Packaging your game](#16-packaging-your-game)
+17. [Troubleshooting](#17-troubleshooting)
+18. [Known limitations](#18-known-limitations)
 
 ## 1. Requirements
 
@@ -36,7 +37,7 @@ AnimBench lets you pose and animate characters inside the Unreal Editor and save
 
 **From a zip:** unzip it so that the `AnimBench` folder sits in your project's `Plugins` folder (`YourProject/Plugins/AnimBench/AnimBench.uplugin`), then open the project. If the plugin is not on yet, turn it on in **Edit > Plugins**.
 
-AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#15-packaging-your-game)).
+AnimBench is an editor tool. It adds nothing to your packaged game (see [Packaging your game](#16-packaging-your-game)).
 
 ## 3. Quick start
 
@@ -567,6 +568,27 @@ AnimBench can be driven from editor Python (and from Editor Utility Blueprints) 
 | `get_shown_preview_attachments(sequence)` | What the open tab shows on the character, as `"Mesh@Socket"`. |
 | `export_animations(sequence, package_name)` | Same as the Export button without its Save dialog: exports to `package_name` (for example `/Game/Anims/AS_Takedown`), creating or replacing the asset (and the Montage). A paired animation exports one per character, `AS_Takedown_Attacker` and `AS_Takedown_Victim`. The export checks run first. Returns the exported animations. |
 | `remove_animation_clips(sequence)` | Same as Base Animation > Remove Animation Clips. Undoable. |
+| `get_playback_range(sequence)`, `set_playback_range(sequence, start, end)` | The playback range (what Export bakes) as `(start, end, frame_rate)`, or set it in timeline frames. Undoable. |
+
+These read and key single controls. They work on the character in the sequence's open tab and take an optional `role`:
+
+| Function | What it does |
+| --- | --- |
+| `get_rig_controls(sequence)` | Every control of the character's rig, each with `name`, `parent`, `type` (`Transform`, `EulerTransform`, `Float`, `Bool`...), `keyable`, `visible` and `selected`. |
+| `get_control_values(sequence, controls, frame=-1)` | What the rig gives `controls` (names; `[]` for every keyable control) at a frame (-1: the playhead), with the base animation and all keys applied. Each value has `control`, `type`, `transform` (transform controls) and `number` (float, integer and bool controls; a bool is 0 or 1). The playhead does not move. On a rig made for animating (CR_Mannequin_Body, Create Control Rig) the transform is in the character's space: centimetres from its origin, Z up. On the Basic FK rig it is the bone's transform relative to its parent bone. |
+| `set_control_values(sequence, values, frame=-1)` | Keys controls so the rig gives `values` (a list of `unreal.AnimBenchControlValue`, in the spaces `get_control_values` reads), whatever is under the rig. So a value read, changed and given back keys just that change. Bools and integers (IK switches) are keyed first. The playhead moves to the frame. One undo step. Returns how many controls were keyed. |
+| `select_controls(sequence, controls, add=False)` | Selects controls by name (`[]` clears the selection). Returns how many the rig has. |
+| `get_keyed_frames(sequence, controls)`, `remove_keys(sequence, frames, controls)` | The frames with rig keys on `controls` (`[]`: any control), and removing the keys on some frames (one undo step; returns how many channel keys went). |
+| `take_last_warning()` | The last warning AnimBench wrote to the Output Log (why a call returned `False` or 0), forgotten once read. |
+
+```python
+lib = unreal.AnimBenchEditorLibrary
+foot = lib.get_control_values(sequence, ["foot_l_ik_ctrl"], 10)[0]
+transform = foot.transform                     # lift the left foot 20 cm at frame 10
+transform.translation = transform.translation + unreal.Vector(0.0, 0.0, 20.0)
+foot.transform = transform
+lib.set_control_values(sequence, [foot], 10)
+```
 
 **Paired animations** ([chapter 10](#10-paired-animations-two-characters)). The functions above that act on "the character" (setting the mesh, rig, base animation, keying, poses, Control Groups, the Timing menu, `get_control_rig`, `export_to_anim_sequence`) take an optional `role`: the character's Role Name. Left out, they act on the first character, so scripts written for one character keep working. For example `set_base_animation(sequence, walk, role="Victim")`. These are for the pair itself:
 
@@ -738,7 +760,46 @@ The checks Export runs also work on animations you already have: bought packs, r
 
 Real bones cannot be added, removed or moved: they come from the mesh, which is made in a 3D package.
 
-## 15. Packaging your game
+## 15. Working with an AI agent (experimental)
+
+Unreal Engine 5.8 has an experimental way for AI agents to use the editor: plugins register **toolsets** (tools an agent can call), and Epic's **AI Assistant** or the **Unreal MCP** server hands them to an agent. AnimBench registers three toolsets, so you can ask an agent things like:
+
+- "Lift the left foot 20 cm at frame 10 and key it."
+- "Put the right arm on IK and move the hand to the chest at frame 24."
+- "Mirror the pose at frame 30 onto frame 60, then tween frame 45 halfway."
+- "Select the Left Arm group and key it on every 5th frame from 0 to 30."
+- "Check the export and tell me what is wrong."
+
+Everything the agent does is an ordinary AnimBench edit, the same as doing it by hand: you see it in the tab as it happens, and **Ctrl+Z** undoes it one step at a time.
+
+### Turning it on
+
+1. **Edit > Plugins**: enable **Python Editor Script Plugin** and **Toolset Registry** (both from Epic). Then enable one of these:
+   - **AI Assistant**, to talk to an agent inside the editor.
+   - **Unreal MCP**, to let an agent outside the editor (a coding agent or an IDE that supports MCP) use it.
+2. Restart the editor. The Output Log then says `AnimBench: agent toolsets registered`.
+3. For Unreal MCP: in **Editor Preferences > Model Context Protocol**, turn on **Auto Start Server** (or type `ModelContextProtocol.StartServer` in the console). The server runs at `http://localhost:8000/mcp`. `ModelContextProtocol.GenerateClientConfig All` writes the configuration files for the agents Epic supports (type the command without `All` to see their names).
+
+These are Epic's experimental plugins. They may change in later engine versions. AnimBench works the same without them.
+
+### The toolsets
+
+| Toolset | Tools |
+| --- | --- |
+| **AnimBenchSequenceTools** | `list_open_sequences`, `get_sequence_info`, `create_sequence`, `open_sequence`, `edit_animation`, `find_control_rigs`, `create_control_rig`, `set_character`, `set_base_animation`, `bake_base_animation_to_keys`, `remove_base_animation`, `set_playback_range`, `fit_playback_range`, `set_current_frame`, `add_second_character`, `set_character_placement`, `match_to_other_character`, `check_export`, `export_animation` |
+| **AnimBenchPoseTools** | `list_controls`, `get_control_values`, `set_control_values`, `key_pose`, `get_keyed_frames`, `remove_keys`, `select_controls`, `copy_pose`, `paste_pose`, `mirror_pose`, `tween_pose`, `match_controls_to_animation` |
+| **AnimBenchGroupAndLibraryTools** | `list_control_groups`, `select_control_group`, `create_control_group`, `create_starter_control_groups`, `delete_control_group`, `list_library_poses`, `apply_library_pose`, `save_pose_to_library` |
+
+Tools that take a sequence use the AnimBench Sequence open in a tab when none is given, so the agent works on what you are looking at. `get_control_values` and `set_control_values` are the functions of the same name in [section 13](#13-python-scripting): the agent reads where controls are, changes them and keys the result.
+
+**Tips**
+
+- Have the sequence open before you ask. Then the agent doesn't have to find it.
+- Name controls or groups when you can ("the Left Arm group", "foot_l_ik_ctrl"). The agent can also list them itself.
+- Arms start on FK and legs on IK on the mannequin rigs. Ask for "the arm on IK" when you want the agent to place a hand.
+- Agents are good at precise, repetitive edits (keying, mirroring, cleaning keys, checking) and at setting things up. They do not have a sense of good motion. Review what they key.
+
+## 16. Packaging your game
 
 AnimBench is an editor-only plugin. When you cook or package your project:
 
@@ -747,7 +808,7 @@ AnimBench is an editor-only plugin. When you cook or package your project:
 
 Keep the plugin enabled in the project. It does not add code or content to your game.
 
-## 16. Troubleshooting
+## 17. Troubleshooting
 
 **The viewport says "No character yet" or that the Preview Mesh could not be loaded.**
 Pick a Preview Mesh in the Details panel. If the mesh was moved or deleted, pick it again from its new place.
@@ -770,7 +831,7 @@ Check that auto-key is on in the timeline toolbar. AnimBench turns it on when th
 **After switching to a mesh with a different skeleton, my keys are gone.**
 A rig made for one skeleton cannot drive another, so the Control Rig track was rebuilt. Undo (Ctrl+Z) brings the old mesh, rig and keys back.
 
-## 17. Known limitations
+## 18. Known limitations
 
 - Unreal Engine 5.8, Windows only.
 - At most two characters per AnimBench Sequence (a paired animation, see [chapter 10](#10-paired-animations-two-characters)). AnimBench does not write a Contextual Animation Scene asset for a pair. Contacts are made with Match to Other Character, which keys them; there are no live constraints that keep following the other character when it changes later (match again after changing it).

@@ -27,7 +27,10 @@
 #include "ImageUtils.h"
 #include "Misc/ObjectThumbnail.h"
 #include "AnimationBlueprintLibrary.h"
+#include "Channels/MovieSceneBoolChannel.h"
+#include "Channels/MovieSceneByteChannel.h"
 #include "Channels/MovieSceneFloatChannel.h"
+#include "Channels/MovieSceneIntegerChannel.h"
 #include "MovieSceneTimeHelpers.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Animation/AnimNotifies/AnimNotifyState.h"
@@ -4416,6 +4419,384 @@ void FAnimBenchToolkit::KeyRigOutput(UControlRig& ControlRig, const TArray<FName
 			break;
 		}
 	}
+}
+
+//------------------------------------------------------------------------------------------------
+// Reading and keying single controls (scripts and agent tools, issue #32)
+//------------------------------------------------------------------------------------------------
+
+namespace AnimBenchToolkitPrivate
+{
+	/** Controls whose value is one number (FAnimBenchControlValue::Number) rather than a transform. */
+	bool IsNumberControl(const FRigControlElement& Control)
+	{
+		switch (Control.Settings.ControlType)
+		{
+			case ERigControlType::Float:
+			case ERigControlType::ScaleFloat:
+			case ERigControlType::Integer:
+			case ERigControlType::Bool:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	FRigControlValue NumberToValue(const FRigControlElement& Control, float Number)
+	{
+		switch (Control.Settings.ControlType)
+		{
+			case ERigControlType::Bool:
+				return FRigControlValue::Make<bool>(Number > 0.5f);
+			case ERigControlType::Integer:
+				return FRigControlValue::Make<int32>(FMath::RoundToInt(Number));
+			default:
+				return FRigControlValue::Make<float>(Number);
+		}
+	}
+
+	float ValueToNumber(const FRigControlElement& Control, const FRigControlValue& Value)
+	{
+		switch (Control.Settings.ControlType)
+		{
+			case ERigControlType::Bool:
+				return Value.Get<bool>() ? 1.f : 0.f;
+			case ERigControlType::Integer:
+				return static_cast<float>(Value.Get<int32>());
+			default:
+				return Value.Get<float>();
+		}
+	}
+
+	/** The section's channels that hold a control's keys. */
+	TArray<FMovieSceneChannel*> GetControlChannels(UMovieSceneControlRigParameterSection& Section, const FRigControlElement& Control)
+	{
+		TArray<FMovieSceneChannel*> Channels;
+		const FChannelMapInfo* Info = Section.ControlChannelMap.Find(Control.GetFName());
+		if (!Info)
+		{
+			return Channels;
+		}
+		FMovieSceneChannelProxy& Proxy = Section.GetChannelProxy();
+		auto AddChannels = [&Channels, Info](auto TypedChannels, int32 Count)
+		{
+			for (int32 Index = Info->ChannelIndex; Index < Info->ChannelIndex + Count; ++Index)
+			{
+				if (TypedChannels.IsValidIndex(Index) && TypedChannels[Index])
+				{
+					Channels.Add(TypedChannels[Index]);
+				}
+			}
+		};
+		switch (Control.Settings.ControlType)
+		{
+			case ERigControlType::Bool:
+				AddChannels(Proxy.GetChannels<FMovieSceneBoolChannel>(), 1);
+				break;
+			case ERigControlType::Integer:
+				if (Control.Settings.ControlEnum)
+				{
+					AddChannels(Proxy.GetChannels<FMovieSceneByteChannel>(), 1);
+				}
+				else
+				{
+					AddChannels(Proxy.GetChannels<FMovieSceneIntegerChannel>(), 1);
+				}
+				break;
+			default:
+				AddChannels(Proxy.GetChannels<FMovieSceneFloatChannel>(), NumFloatChannels(Control.Settings.ControlType));
+				break;
+		}
+		return Channels;
+	}
+}
+
+TArray<FAnimBenchControlInfo> FAnimBenchToolkit::GetControlInfos() const
+{
+	TArray<FAnimBenchControlInfo> Infos;
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		return Infos;
+	}
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const TArray<FName> Keyable = GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false);
+	Hierarchy->ForEach<FRigControlElement>([&](FRigControlElement* Control) -> bool
+	{
+		FAnimBenchControlInfo& Info = Infos.AddDefaulted_GetRef();
+		Info.Name = Control->GetFName();
+		Info.Parent = Hierarchy->GetFirstParent(Control->GetKey()).Name;
+		Info.Type = StaticEnum<ERigControlType>()->GetNameStringByValue(static_cast<int64>(Control->Settings.ControlType));
+		Info.bKeyable = Keyable.Contains(Info.Name);
+		Info.bVisible = Control->Settings.IsVisible();
+		Info.bSelected = Hierarchy->IsSelected(Control->GetKey());
+		return true;
+	});
+	return Infos;
+}
+
+bool FAnimBenchToolkit::GetControlValues(const TArray<FName>& Controls, int32 Frame, TArray<FAnimBenchControlValue>& OutValues, FText& OutError)
+{
+	OutValues.Reset();
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Sequencer.IsValid())
+	{
+		OutError = LOCTEXT("ValuesNoRig", "The character has no Control Rig.");
+		return false;
+	}
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const TArray<FName> Names = Controls.IsEmpty() ? GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false) : Controls;
+	for (const FName& Name : Names)
+	{
+		if (!Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control)))
+		{
+			OutError = FText::Format(LOCTEXT("ValuesUnknownControl", "{0} is not a control of {1}."), FText::FromName(Name), FText::FromString(ControlRig->GetName()));
+			return false;
+		}
+	}
+
+	// Read at Frame, then put the playhead back where it was.
+	const FFrameTime SavedTime = Sequencer->GetLocalTime().Time;
+	const bool bMove = Frame >= 0 && Frame != GetCurrentFrame();
+	if (bMove)
+	{
+		const UMovieScene* MovieScene = Sequence->GetMovieScene();
+		Sequencer->SetLocalTimeDirectly(FFrameRate::TransformTime(FFrameTime(Frame), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()), /*bEvaluate*/ false);
+	}
+	EvaluateCharacterNow();
+
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	const TMap<FName, FTransform> Output = CaptureRigOutput(*ControlRig, Names);
+	for (const FName& Name : Names)
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		FAnimBenchControlValue& Value = OutValues.AddDefaulted_GetRef();
+		Value.Control = Name;
+		Value.Type = StaticEnum<ERigControlType>()->GetNameStringByValue(static_cast<int64>(Control->Settings.ControlType));
+		const FTransform* Captured = Output.Find(Name);
+		if (!AnimBenchToolkitPrivate::IsNumberControl(*Control))
+		{
+			Value.Transform = Captured ? *Captured : FTransform::Identity;
+		}
+		else if (bFKRig)
+		{
+			Value.Number = Captured ? static_cast<float>(Captured->GetLocation().X) : 0.f; // a curve's value
+		}
+		else
+		{
+			Value.Number = AnimBenchToolkitPrivate::ValueToNumber(*Control, Hierarchy->GetControlValue(const_cast<FRigControlElement*>(Control), ERigControlValueType::Current));
+		}
+	}
+
+	if (bMove)
+	{
+		Sequencer->SetLocalTimeDirectly(SavedTime, /*bEvaluate*/ false);
+		EvaluateCharacterNow();
+	}
+	return true;
+}
+
+int32 FAnimBenchToolkit::SetControlValues(const TArray<FAnimBenchControlValue>& Values, int32 Frame, FText& OutError)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Sequencer.IsValid())
+	{
+		OutError = LOCTEXT("SetValuesNoRig", "The character has no Control Rig.");
+		return 0;
+	}
+	if (Values.IsEmpty())
+	{
+		OutError = LOCTEXT("SetValuesNone", "No values were given.");
+		return 0;
+	}
+
+	// Check everything first, so a bad name keys nothing.
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const TArray<FName> Keyable = GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false);
+	for (const FAnimBenchControlValue& Value : Values)
+	{
+		if (!Hierarchy->Find<FRigControlElement>(FRigElementKey(Value.Control, ERigElementType::Control)))
+		{
+			OutError = FText::Format(LOCTEXT("SetValuesUnknown", "{0} is not a control of {1}."), FText::FromName(Value.Control), FText::FromString(ControlRig->GetName()));
+			return 0;
+		}
+		if (!Keyable.Contains(Value.Control))
+		{
+			OutError = FText::Format(LOCTEXT("SetValuesNotKeyable", "{0} cannot be keyed (it is not animatable, or not part of the rig's track)."), FText::FromName(Value.Control));
+			return 0;
+		}
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("SetControlValues", "Key Controls"));
+	if (Section)
+	{
+		Section->Modify();
+	}
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	const int32 KeyFrame = Frame >= 0 ? Frame : GetCurrentFrame();
+	Sequencer->SetLocalTimeDirectly(FFrameRate::TransformTime(FFrameTime(KeyFrame), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()), /*bEvaluate*/ false);
+	EvaluateCharacterNow();
+
+	// Booleans and integers are not added to what is underneath: their key is their value. They go first, since a switch changes
+	// what the other controls give.
+	const bool bFKRig = ControlRig->IsA<UFKControlRig>();
+	const FRigControlModifiedContext Context(EControlRigSetKey::Always);
+	TArray<FName> Controls;
+	TMap<FName, FTransform> Targets;
+	bool bSetDirectly = false;
+	for (const FAnimBenchControlValue& Value : Values)
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Value.Control, ERigElementType::Control));
+		const ERigControlType Type = Control->Settings.ControlType;
+		if (Type == ERigControlType::Bool || Type == ERigControlType::Integer)
+		{
+			ControlRig->SetControlValueImpl(Value.Control, AnimBenchToolkitPrivate::NumberToValue(*Control, Value.Number), /*bNotify*/ true, Context, /*bSetupUndo*/ false);
+			bSetDirectly = true;
+			continue;
+		}
+		Controls.AddUnique(Value.Control);
+		if (!AnimBenchToolkitPrivate::IsNumberControl(*Control))
+		{
+			Targets.Add(Value.Control, Value.Transform);
+		}
+		else if (bFKRig)
+		{
+			Targets.Add(Value.Control, FTransform(FVector(Value.Number, 0.0, 0.0))); // how CaptureRigOutput gives a curve
+		}
+		else
+		{
+			Targets.Add(Value.Control, AnimBenchToolkitPrivate::NumberToValue(*Control, Value.Number).GetAsTransform(Type, Control->Settings.PrimaryAxis));
+		}
+	}
+	if (bSetDirectly && !Controls.IsEmpty())
+	{
+		EvaluateCharacterNow();
+	}
+	if (!Controls.IsEmpty())
+	{
+		KeyRigOutput(*ControlRig, Controls, Targets);
+	}
+	if (Section)
+	{
+		Section->MarkAsChanged();
+	}
+	Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	return Values.Num();
+}
+
+int32 FAnimBenchToolkit::SelectControls(const TArray<FName>& Controls, bool bAdd)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig)
+	{
+		return 0;
+	}
+	if (!bAdd)
+	{
+		ControlRig->ClearControlSelection();
+	}
+	int32 Found = 0;
+	for (const FName& Name : Controls)
+	{
+		if (ControlRig->GetHierarchy()->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control)))
+		{
+			ControlRig->SelectControl(Name, true);
+			++Found;
+		}
+	}
+	return Found;
+}
+
+TArray<int32> FAnimBenchToolkit::GetKeyedFrames(const TArray<FName>& Controls) const
+{
+	TArray<int32> Frames;
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Section)
+	{
+		return Frames;
+	}
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const TArray<FName> Names = Controls.IsEmpty() ? GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false) : Controls;
+	TSet<int32> Found;
+	for (const FName& Name : Names)
+	{
+		const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+		if (!Control)
+		{
+			continue;
+		}
+		for (FMovieSceneChannel* Channel : AnimBenchToolkitPrivate::GetControlChannels(*Section, *Control))
+		{
+			TArray<FFrameNumber> Times;
+			Channel->GetKeys(TRange<FFrameNumber>::All(), &Times, nullptr);
+			for (const FFrameNumber& Time : Times)
+			{
+				Found.Add(FFrameRate::TransformTime(FFrameTime(Time), MovieScene->GetTickResolution(), MovieScene->GetDisplayRate()).RoundToFrame().Value);
+			}
+		}
+	}
+	Frames = Found.Array();
+	Frames.Sort();
+	return Frames;
+}
+
+int32 FAnimBenchToolkit::RemoveKeys(const TArray<int32>& Frames, const TArray<FName>& Controls)
+{
+	UMovieSceneControlRigParameterSection* Section = nullptr;
+	UControlRig* ControlRig = GetRigAndSection(Section);
+	if (!ControlRig || !Section || Frames.IsEmpty())
+	{
+		return 0;
+	}
+	const UMovieScene* MovieScene = Sequence->GetMovieScene();
+	URigHierarchy* Hierarchy = ControlRig->GetHierarchy();
+	const TArray<FName> Names = Controls.IsEmpty() ? GetKeyableControls(*ControlRig, Section, /*bOnlySelected*/ false) : Controls;
+
+	FScopedTransaction Transaction(LOCTEXT("RemoveKeys", "Remove Keys"));
+	Section->Modify();
+	int32 Removed = 0;
+	for (const int32 Frame : Frames)
+	{
+		// Half a frame either side, so a key a few ticks off the frame counts as on it.
+		const FFrameNumber From = FFrameRate::TransformTime(FFrameTime(Frame) - FFrameTime(0, 0.5f), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).CeilToFrame();
+		const FFrameNumber To = FFrameRate::TransformTime(FFrameTime(Frame) + FFrameTime(0, 0.5f), MovieScene->GetDisplayRate(), MovieScene->GetTickResolution()).CeilToFrame();
+		const TRange<FFrameNumber> Range(From, To);
+		for (const FName& Name : Names)
+		{
+			const FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(FRigElementKey(Name, ERigElementType::Control));
+			if (!Control)
+			{
+				continue;
+			}
+			for (FMovieSceneChannel* Channel : AnimBenchToolkitPrivate::GetControlChannels(*Section, *Control))
+			{
+				TArray<FKeyHandle> Handles;
+				Channel->GetKeys(Range, nullptr, &Handles);
+				if (!Handles.IsEmpty())
+				{
+					Channel->DeleteKeys(Handles);
+					Removed += Handles.Num();
+				}
+			}
+		}
+	}
+	if (Removed == 0)
+	{
+		Transaction.Cancel();
+		return 0;
+	}
+	Section->MarkAsChanged();
+	if (Sequencer.IsValid())
+	{
+		Sequencer->NotifyMovieSceneDataChanged(EMovieSceneDataChangeType::TrackValueChanged);
+	}
+	return Removed;
 }
 
 int32 FAnimBenchToolkit::MatchSelectedToAnimation(UAnimSequenceBase* Animation, bool bWholeRange, FText& OutError, const TArray<FName>& OnlyControls)

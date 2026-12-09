@@ -22,6 +22,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Misc/PackageName.h"
+#include "MovieScene.h"
 #include "ScopedTransaction.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 
@@ -857,6 +858,112 @@ int32 UAnimBenchEditorLibrary::GetCurrentFrame(UAnimBenchSequence* Sequence)
 {
 	const FAnimBenchToolkit* Toolkit = AnimBenchLibraryPrivate::FindOpenToolkit(Sequence);
 	return Toolkit ? Toolkit->GetCurrentFrame() : 0;
+}
+
+bool UAnimBenchEditorLibrary::GetPlaybackRange(UAnimBenchSequence* Sequence, int32& OutStart, int32& OutEnd, float& OutFrameRate)
+{
+	OutStart = OutEnd = 0;
+	OutFrameRate = 0.f;
+	if (!Sequence || !Sequence->GetMovieScene())
+	{
+		return false;
+	}
+	Sequence->GetPlaybackFrames(OutStart, OutEnd);
+	OutFrameRate = static_cast<float>(Sequence->GetMovieScene()->GetDisplayRate().AsDecimal());
+	return true;
+}
+
+bool UAnimBenchEditorLibrary::SetPlaybackRange(UAnimBenchSequence* Sequence, int32 Start, int32 End)
+{
+	if (!Sequence || !Sequence->GetMovieScene())
+	{
+		return false;
+	}
+	const FScopedTransaction Transaction(NSLOCTEXT("AnimBenchEditorLibrary", "SetPlaybackRange", "Set Playback Range"));
+	Sequence->SetPlaybackFrames(Start, End);
+	return true;
+}
+
+TArray<FAnimBenchControlInfo> UAnimBenchEditorLibrary::GetRigControls(UAnimBenchSequence* Sequence, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetRigControls"), TArray<FAnimBenchControlInfo>(), [](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.GetControlInfos();
+	});
+}
+
+TArray<FAnimBenchControlValue> UAnimBenchEditorLibrary::GetControlValues(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, int32 Frame, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetControlValues"), TArray<FAnimBenchControlValue>(), [&](FAnimBenchToolkit& Toolkit)
+	{
+		TArray<FAnimBenchControlValue> Values;
+		FText Error;
+		if (!Toolkit.GetControlValues(Controls, Frame, Values, Error))
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("GetControlValues: %s"), *Error.ToString());
+		}
+		return Values;
+	});
+}
+
+int32 UAnimBenchEditorLibrary::SetControlValues(UAnimBenchSequence* Sequence, const TArray<FAnimBenchControlValue>& Values, int32 Frame, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SetControlValues"), 0, [&](FAnimBenchToolkit& Toolkit)
+	{
+		FText Error;
+		const int32 Keyed = Toolkit.SetControlValues(Values, Frame, Error);
+		if (Keyed == 0)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("SetControlValues: %s"), *Error.ToString());
+		}
+		return Keyed;
+	});
+}
+
+int32 UAnimBenchEditorLibrary::SelectControls(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, bool bAdd, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("SelectControls"), 0, [&](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.SelectControls(Controls, bAdd);
+	});
+}
+
+TArray<int32> UAnimBenchEditorLibrary::GetKeyedFrames(UAnimBenchSequence* Sequence, const TArray<FName>& Controls, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("GetKeyedFrames"), TArray<int32>(), [&](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.GetKeyedFrames(Controls);
+	});
+}
+
+int32 UAnimBenchEditorLibrary::RemoveKeys(UAnimBenchSequence* Sequence, const TArray<int32>& Frames, const TArray<FName>& Controls, FName Role)
+{
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("RemoveKeys"), 0, [&](FAnimBenchToolkit& Toolkit)
+	{
+		return Toolkit.RemoveKeys(Frames, Controls);
+	});
+}
+
+TArray<UAnimBenchSequence*> UAnimBenchEditorLibrary::GetOpenSequences()
+{
+	TArray<UAnimBenchSequence*> Sequences;
+	if (GEditor)
+	{
+		for (UObject* Asset : GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->GetAllEditedAssets())
+		{
+			UAnimBenchSequence* Sequence = Cast<UAnimBenchSequence>(Asset);
+			if (Sequence && AnimBenchLibraryPrivate::FindOpenToolkit(Sequence))
+			{
+				Sequences.AddUnique(Sequence);
+			}
+		}
+	}
+	return Sequences;
+}
+
+FString UAnimBenchEditorLibrary::TakeLastWarning()
+{
+	return AnimBenchLog::TakeLastWarning();
 }
 
 void UAnimBenchEditorLibrary::SetOnionSkin(bool bShow, int32 GhostsBefore, int32 GhostsAfter, int32 FramesBetween)

@@ -26,6 +26,8 @@ class UControlRig;
 class UControlRigPoseAsset;
 class UMovieSceneControlRigParameterSection;
 class UMovieSceneControlRigParameterTrack;
+struct FAnimBenchControlInfo;
+struct FAnimBenchControlValue;
 struct FRigControlElement;
 class UMovieSceneSection;
 class UMovieSceneTrack;
@@ -270,6 +272,27 @@ public:
 	void SetCurrentFrame(int32 Frame);
 	/** The playhead's timeline frame (display rate). */
 	int32 GetCurrentFrame() const;
+
+	// ---- Reading and keying single controls (scripts and agent tools, issue #32) ----
+
+	/** Every control of the active character's rig, in the rig's order. Empty when it has no rig. */
+	TArray<FAnimBenchControlInfo> GetControlInfos() const;
+	/**
+	 * What the rig gives each control at a timeline frame (Controls empty: every keyable control), the values Key Pose would key. The
+	 * playhead is put back afterwards. False with OutError when a control is unknown or there is no rig.
+	 */
+	bool GetControlValues(const TArray<FName>& Controls, int32 Frame, TArray<FAnimBenchControlValue>& OutValues, FText& OutError);
+	/**
+	 * Keys Values at a timeline frame so the rig gives them (the same spaces GetControlValues reads), as one undoable step. The playhead
+	 * stays on Frame. Returns how many controls were keyed; 0 with OutError when a control is unknown or cannot be keyed.
+	 */
+	int32 SetControlValues(const TArray<FAnimBenchControlValue>& Values, int32 Frame, FText& OutError);
+	/** Selects Controls on the active character (bAdd: added to the selection). Returns how many it has; unknown names are skipped. */
+	int32 SelectControls(const TArray<FName>& Controls, bool bAdd);
+	/** The timeline frames that have a key on any of Controls (empty: on any control), in order. */
+	TArray<int32> GetKeyedFrames(const TArray<FName>& Controls) const;
+	/** Removes the keys of Controls (empty: every control) on Frames, as one undoable step. Returns how many keys were removed. */
+	int32 RemoveKeys(const TArray<int32>& Frames, const TArray<FName>& Controls);
 
 	/** How many onion skin ghosts are shown, and how many trajectory points are drawn (for scripts and tests). */
 	void GetViewAidCounts(int32& OutGhosts, int32& OutTrajectoryPoints) const;
