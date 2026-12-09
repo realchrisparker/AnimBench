@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import markdown
 from pypdf import PdfReader, PdfWriter
@@ -126,6 +127,13 @@ def print_pdf(html_path, pdf_path):
         subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir=" + profile, "--no-pdf-header-footer",
                         "--print-to-pdf-no-header", "--print-to-pdf=" + pdf_path, "file:///" + html_path.replace("\\", "/")],
                        check=True, timeout=180, capture_output=True)
+        # Edge's launcher can return before the browser it started has printed: wait until the PDF is there and stops growing.
+        deadline, size = time.time() + 180, -1
+        while time.time() < deadline:
+            if os.path.exists(pdf_path) and os.path.getsize(pdf_path) == size and size > 0:
+                break
+            size = os.path.getsize(pdf_path) if os.path.exists(pdf_path) else -1
+            time.sleep(1.0)
     finally:
         shutil.rmtree(profile, ignore_errors=True)
     if not os.path.exists(pdf_path):
