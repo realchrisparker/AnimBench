@@ -8,11 +8,12 @@ AnimBench gives every animation its own asset and its own tab: the character, it
 - The Control Rig is always a layer, so you can adjust existing animations instead of starting over. Rig keys can be split into layers you turn on and off, and Make Variations makes a few takes of an animation (idles, hit reactions) that differ a little, each exported as its own animation.
 - Create Control Rig: makes a rig with the Unreal mannequin's controls (FK and IK arms, legs, spine and neck, foot roll) for a skeleton that has none.
 - Box select, undo and redo, auto-key, Sequencer's curve editor, Key Pose, copy, paste and mirror poses, a Pose Library, Control Groups (select an arm or a hand with one click, with starter groups for any rig) and a tween slider.
+- Auto Pose: place a hand or a foot, and the hips, spine, clavicles and head follow, with the weight kept over the feet. It works on any rig, with no model involved, and the result is keys on a layer of its own. It can also run each time you drag a hand or foot.
 - Onion skin, trajectories and preview attachments (props on sockets).
 - Notifies, sync markers and montage sections on the timeline; export to an Animation Sequence and Montage, with checks before export.
 - Paired animations: two characters on one timeline, Match to Other Character, one exported animation per character in a shared space.
 - Python scripting through `unreal.AnimBenchEditorLibrary`, including reading and keying single controls.
-- AI agents (experimental): toolsets for Unreal 5.8's AI Assistant and Unreal MCP server, so an agent can pose, key, mirror, tween, check and export in AnimBench, make variations, animate a motion from a description in body terms, and in-between your key poses on a layer of their own, guided by AnimBench agent skills. Every edit is undoable.
+- AI agents (experimental): toolsets for Unreal 5.8's AI Assistant and Unreal MCP server, so an agent can pose, key, mirror, tween, check and export in AnimBench, make variations, animate a motion from a description in body terms, place the body around a reach (Auto Pose), and in-between your key poses on a layer of their own, guided by AnimBench agent skills. Every edit is undoable.
 - Script tools for the animation assets you already have: foot sync markers, move speed and footstep notifies on Animation Sequences, building Blend Spaces, and montage slots, virtual bones and blend profiles on Skeletons.
 - Editor only: nothing is added to your packaged game except the animations you export.
 

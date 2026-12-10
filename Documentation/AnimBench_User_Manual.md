@@ -218,6 +218,20 @@ A left drag without Alt is a box select, not a camera move, as in Epic's Control
 
 Each paste is one undo step. Left and right are matched by name, with the rules in **Project Settings > Engine > Animation > Mirroring** (`_l` and `_r`, `Left` and `Right`, and similar). Mirroring assumes the character's reference pose is symmetric, as it is for most characters. With the Basic FK rig, poses are pasted and mirrored as the character looks, so the animation underneath is included.
 
+### Auto Pose
+
+Place a hand or a foot, and **Pose > Auto Pose** places the rest of the body to suit it. For a pick-up, put the hand's IK control on the object, and the hips go back and down, the spine bends, the clavicle reaches and the head looks at the hand. The feet stay where they are and the weight stays over them.
+
+- **What moves:** the hips, the spine, the pelvis, the clavicles, the neck and the head, and FK legs to keep their feet in place. It moves each part about as much as a person would: the hips and spine share the bend, and the clavicle helps only near the end of the reach.
+- **What it aims for:** each hand reaches its IK control. On CR_Mannequin_Body the arms start on FK, so switch the arm to IK first (`arm_r_fk_ik_switch`); a hand on FK is left alone. It also keeps the centre of mass over the feet on the floor. The head follows a long reach and otherwise stays level.
+- **Selected controls stay as they are.** Select the chest to keep it upright and let the hips do the work, or select the head to keep its look.
+- **The result is keyed on a layer named Auto-pose,** at the playhead. The layer is held at no change on the key poses before and after, so only this pose changes and it blends in and out with the frames around it. Turn the layer off to compare, or delete it to reject the change. New keys still go where they went before. Running it again, on this frame or another, keys the same layer.
+- **It is one undo step.** If a hand is out of reach, or the weight cannot stay over the feet, a message says how far off it is.
+
+**Auto Pose After Dragging** (in the same menu) runs Auto Pose each time you finish dragging a hand or foot IK control in the viewport. Drag the hand, and the body follows when you let go. It is a separate undo step: Ctrl+Z once takes the body back, and twice takes the drag back too. Dragging any other control does nothing extra. The setting is kept per user.
+
+It works on any rig. It finds the pelvis, spine, arms and legs by their bone names, then moves each control a little to see what it does, so control names don't matter. No model is involved and nothing leaves your machine.
+
 ### Control Groups
 
 A Control Group is a named set of controls, for example **Left Arm**, **Fingers R** or **Legs and Pelvis**. Click it and its controls are selected. Then Key Selected, the tween slider, Copy Pose, Match and Match Selected to Animation work on that part of the body, without picking controls one by one in the viewport.
@@ -623,6 +637,8 @@ These are the Layers menu ([Layers and variations](#layers-and-variations)). Lay
 | `make_variations(sequence, settings)` | Make Variations with an `unreal.AnimBenchVariationSettings` (`count`, `timing`, `amplitude`, `drift`, `keep_feet`, `keep_start_and_end`, `key_every`, `seed`, `controls`). Returns the new layers' indices. |
 | `export_layers(sequence, package_name, layers)` | Export Layers without its Save dialog: one animation per layer (`[]`: every layer), named `package_name_<layer name>`. The export checks run first. Returns the exported animations. |
 | `start_inbetweening(sequence, start_frame=-1, end_frame=-1, name="")` | Start In-betweening from `start_frame` to `end_frame` (both -1: the playback range). Returns the new layer's index; `get_layers` gives its key poses. |
+| `auto_pose(sequence, settings, frame=-1)` | **Pose > Auto Pose** at `frame` (-1: the playhead; the playhead moves there), with an `unreal.AnimBenchAutoPoseSettings`: `targets` (`unreal.AnimBenchAutoPoseTarget` with `part` hand_l, hand_r, foot_l or foot_r and `location` in the mesh's space; a hand with a target reaches it on IK or FK), `keep_controls`, `keep_balance`, `head` (`unreal.AnimBenchAutoPoseHead` FOLLOW_REACH, KEEP_LEVEL, LOOK_AT or FREE) and `look_at`. Returns `done`, `frame`, `keyed_controls`, `parts` and `misses` (cm from where each should be), `off_balance` (cm outside the feet) and `message`. |
+| `set_auto_pose_after_dragging(on)`, `is_auto_pose_after_dragging_on()` | **Pose > Auto Pose After Dragging** (kept per user). |
 
 ```python
 lib = unreal.AnimBenchEditorLibrary
@@ -844,7 +860,7 @@ These are Epic's experimental plugins. They may change in later engine versions.
 | **AnimBenchSequenceTools** | `list_open_sequences`, `get_sequence_info`, `create_sequence`, `open_sequence`, `edit_animation`, `find_control_rigs`, `create_control_rig`, `set_character`, `set_base_animation`, `bake_base_animation_to_keys`, `remove_base_animation`, `set_playback_range`, `fit_playback_range`, `set_current_frame`, `add_second_character`, `set_character_placement`, `match_to_other_character`, `check_export`, `export_animation` |
 | **AnimBenchPoseTools** | `list_controls`, `get_control_values`, `set_control_values`, `key_pose`, `get_keyed_frames`, `remove_keys`, `select_controls`, `copy_pose`, `paste_pose`, `mirror_pose`, `tween_pose`, `match_controls_to_animation` |
 | **AnimBenchGroupAndLibraryTools** | `list_control_groups`, `select_control_group`, `create_control_group`, `create_starter_control_groups`, `delete_control_group`, `list_library_poses`, `apply_library_pose`, `save_pose_to_library` |
-| **AnimBenchMotionTools** | `get_character_frame`, `key_poses`, `describe_pose` |
+| **AnimBenchMotionTools** | `get_character_frame`, `key_poses`, `describe_pose`, `auto_pose` |
 | **AnimBenchLayerTools** | `list_layers`, `add_layer`, `set_layer`, `solo_layer`, `remove_layer`, `make_variations`, `export_layers` |
 | **AnimBenchInbetweenTools** | `start_inbetweening`, `review_motion` |
 
@@ -862,6 +878,7 @@ Tools that take a sequence use the AnimBench Sequence open in a tab when none is
 The agent can also make a motion itself from a description: it is the animator, and AnimBench gives it the tools to see the body and key it. Nothing is generated by a model trained on motion: the agent plans the beats from what it knows about movement and keys them as you would.
 
 - **The motion tools** work in body terms instead of raw transforms. `get_character_frame` gives the character's directions (forward, left, up), its standing pose, limb lengths and which controls move each body part. `key_poses` keys a run of poses in one undo step, with each control moved (`move` [forward, left, up] cm), placed (`to`, from the character's origin on the floor) or turned (`turn`: bend, lean, twist in degrees). `copy_from` repeats another frame's pose for holds and loops. `describe_pose` tells the agent where the body ended up: feet lifted or planted, which way the pelvis, chest and head face, how far the torso bends, knee and elbow bends, balance. Over several frames it also reports planted feet that slide and feet that go through the floor.
+- **Reaches**: `auto_pose` is **Pose > Auto Pose** ([Auto Pose](#auto-pose)). The agent places the hand, or gives a target in body terms, and AnimBench places the hips, spine, clavicle and head around it on the Auto-pose layer. The agent doesn't have to work out the bend itself.
 - **The skill**: AnimBench registers an agent skill, `AnimBenchAnimateFromDescriptionSkill`. Agents that support skills (the AI Assistant, Unreal MCP clients) read it before they animate. It covers setting up with a real Control Rig, planning the timing at the frame rate (anticipation, airtime, follow-through, walk and run cycles), keying the beats, checking with `describe_pose`, loops, and using the result as a base layer.
 - **Variations**: `make_variations` is the Make Variations command ([Layers and variations](#layers-and-variations)). The agent can make the variations, look at each one, refine one by keying on its layer, or make one by hand on a new layer. Layers are given by index or by name.
 - **As a base layer**: ask the agent to make the motion in its own sequence and export it, then use it as the base animation of the sequence you are working in (`set_base_animation`). Your keys then layer on top of it.

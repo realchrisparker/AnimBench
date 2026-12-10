@@ -46,6 +46,10 @@ Write the beats with their frames, for example a 30 cm jump at 30 fps: 0 stand, 
   lowerarm_*_fk_ctrl and hand_*_fk_ctrl, or key arm_*_fk_ik_switch true and place hand_*_ik_ctrl with to or move (easier for
   reaching, pointing and contact). Spine, neck and head controls bend the torso and aim the head. Leave root_ctrl at the origin
   unless the user wants root motion; game animations usually stay in place.
+- Reaching, picking up, pointing, touching: key where the hand goes (hand_*_ik_ctrl with to, its arm switched to IK), then
+  auto_pose at that frame. It bends the hips, spine and clavicle so the hand gets there, keeps the weight over the feet and turns
+  the head to the reach, keyed on the Auto-pose layer for that pose only. Or give auto_pose targets ({"hand_r": [45, -25, 15]})
+  without keying the hand first. misses_cm above 1 means out of reach: step closer or lower the target.
 - A planted foot must not move: do not key it while it is planted, or key it with the same to value.
 - Keep joints human: knees and elbows bend one way and at most about 150 degrees; do not stretch a limb past its length.
 

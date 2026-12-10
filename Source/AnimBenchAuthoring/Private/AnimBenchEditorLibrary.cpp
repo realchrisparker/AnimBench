@@ -1116,6 +1116,26 @@ int32 UAnimBenchEditorLibrary::StartInbetweening(UAnimBenchSequence* Sequence, i
 	});
 }
 
+FAnimBenchAutoPoseResult UAnimBenchEditorLibrary::AutoPose(UAnimBenchSequence* Sequence, const FAnimBenchAutoPoseSettings& Settings, int32 Frame, FName Role)
+{
+	FAnimBenchAutoPoseResult NotRun;
+	NotRun.Message = TEXT("The sequence is not open in an AnimBench tab.");
+	return AnimBenchLibraryPrivate::WithOpenRole(Sequence, Role, TEXT("AutoPose"), NotRun, [&](FAnimBenchToolkit& Toolkit)
+	{
+		if (Frame >= 0)
+		{
+			Toolkit.SetCurrentFrame(Frame);
+		}
+		FAnimBenchAutoPoseResult Result;
+		Toolkit.AutoPose(Settings, Result);
+		if (!Result.bDone)
+		{
+			UE_LOG(LogAnimBench, Warning, TEXT("AutoPose: %s"), *Result.Message);
+		}
+		return Result;
+	});
+}
+
 TArray<UAnimBenchSequence*> UAnimBenchEditorLibrary::GetOpenSequences()
 {
 	TArray<UAnimBenchSequence*> Sequences;
@@ -1153,6 +1173,18 @@ void UAnimBenchEditorLibrary::SetTrajectories(bool bShow)
 	UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
 	Settings->bShowTrajectories = bShow;
 	Settings->SaveConfig();
+}
+
+void UAnimBenchEditorLibrary::SetAutoPoseAfterDragging(bool bOn)
+{
+	UAnimBenchViewSettings* Settings = GetMutableDefault<UAnimBenchViewSettings>();
+	Settings->bAutoPoseAfterDrag = bOn;
+	Settings->SaveConfig();
+}
+
+bool UAnimBenchEditorLibrary::IsAutoPoseAfterDraggingOn()
+{
+	return GetDefault<UAnimBenchViewSettings>()->bAutoPoseAfterDrag;
 }
 
 void UAnimBenchEditorLibrary::GetViewAidCounts(UAnimBenchSequence* Sequence, int32& OutGhosts, int32& OutTrajectoryPoints)

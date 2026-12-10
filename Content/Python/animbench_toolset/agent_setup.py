@@ -35,7 +35,7 @@ with `list_toolsets`, `describe_toolset` and `call_tool` (`toolset_name`, `tool_
    - `{prefix}AnimBenchPoseTools`: read and key controls, copy, paste and mirror poses, tween, remove keys.
    - `{prefix}AnimBenchGroupAndLibraryTools`: Control Groups and the Pose Library.
    - `{prefix}AnimBenchMotionTools`: animate from a description in body terms (`get_character_frame`, `key_poses`,
-     `describe_pose`).
+     `describe_pose`, and `auto_pose` to place the body around a reach).
    - `{prefix}AnimBenchLayerTools`: layers on top of the animation's own keys, and variations of an animation
      (`make_variations`, `solo_layer`, `export_layers`).
    - `{prefix}AnimBenchInbetweenTools`: in-between the animator's key poses on a layer of its own (`start_inbetweening`,

@@ -46,10 +46,12 @@ FAnimBenchViewportClient::FAnimBenchViewportClient(FEditorModeTools* InModeTools
 void FAnimBenchViewportClient::TrackingStarted(const FInputEventState& InInputState, bool bIsDraggingWidget, bool bNudge)
 {
 	MarqueeState = EMarqueeState::None;
+	bDraggingGizmo = false;
 
 	if (GetCurrentWidgetAxis() != EAxisList::None)
 	{
 		// Dragging a gizmo axis: the Control Rig edit mode moves the control.
+		bDraggingGizmo = !bNudge;
 		ModeTools->StartTracking(this, Viewport);
 		return;
 	}
@@ -81,6 +83,15 @@ void FAnimBenchViewportClient::TrackingStopped()
 
 	ModeTools->EndTracking(this, Viewport);
 	Invalidate();
+
+	if (bDraggingGizmo)
+	{
+		bDraggingGizmo = false;
+		if (OnGizmoDragEnded)
+		{
+			OnGizmoDragEnded();
+		}
+	}
 }
 
 void FAnimBenchViewportClient::UpdateMouseDelta()

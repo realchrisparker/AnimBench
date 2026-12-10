@@ -48,6 +48,9 @@ public:
 	/** The character's mesh, for Camera > Follow. */
 	TFunction<USkeletalMeshComponent*()> GetPreviewMesh;
 
+	/** Called when a drag of the gizmo (a control being moved or turned) has ended and the edit mode has keyed it. */
+	TFunction<void()> OnGizmoDragEnded;
+
 private:
 	/**
 	 * Camera > Follow (UAnimBenchViewSettings): moves the camera and the point it orbits around by as much as the followed point moved
@@ -75,6 +78,8 @@ private:
 	void SelectControlsInMarquee();
 
 	EMarqueeState MarqueeState = EMarqueeState::None;
+	/** The drag in progress moves the gizmo (see OnGizmoDragEnded). */
+	bool bDraggingGizmo = false;
 	FIntPoint MarqueeStart = FIntPoint::ZeroValue;
 	FIntPoint MarqueeEnd = FIntPoint::ZeroValue;
 };

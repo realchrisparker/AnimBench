@@ -54,6 +54,10 @@ public:
 	/** The bone the camera follows with Follow > Bone. */
 	UPROPERTY(config, EditAnywhere, Category = "Camera")
 	FName CameraFollowBone;
+
+	/** Pose menu > Auto Pose After Dragging: after a hand or foot IK control is dragged in the viewport, Auto Pose places the rest of the body. */
+	UPROPERTY(config, EditAnywhere, Category = "Auto Pose")
+	bool bAutoPoseAfterDrag = false;
 };
 
 /**

@@ -424,6 +424,19 @@ public:
 	 */
 	int32 StartInbetweening(int32 StartFrame, int32 EndFrame, const FString& Name, FText& OutError);
 
+	// ---- Auto Pose (issue #32, item 5; AnimBenchAutoPose.cpp) ----
+
+	/**
+	 * Pose > Auto Pose at the playhead: the body (hips, spine, clavicles, neck, head; FK legs to keep their feet) is placed so the hands
+	 * and feet are where they should be, balanced over the feet, and keyed on the Auto-pose layer (held at no change on the key poses
+	 * around the playhead). One undoable step. OutResult.bDone is false when it could not run. bOnlyForKeptEffector: do nothing (no
+	 * message) unless one of Settings.KeepControls is a hand or foot IK control (Auto Pose After Dragging).
+	 */
+	void AutoPose(const struct FAnimBenchAutoPoseSettings& Settings, struct FAnimBenchAutoPoseResult& OutResult, bool bOnlyForKeptEffector = false);
+	/** Pose > Auto Pose After Dragging: after a hand or foot control is dragged, Auto Pose runs (kept per user). */
+	bool IsAutoPoseAfterDragOn() const;
+	void SetAutoPoseAfterDrag(bool bOn);
+
 	//~ FEditorUndoClient interface
 	virtual bool MatchesContext(const FTransactionContext& InContext, const TArray<TPair<UObject*, FTransactionObjectEvent>>& TransactionObjectContexts) const override;
 	virtual void PostUndo(bool bSuccess) override;
@@ -475,6 +488,12 @@ private:
 	void MakeVariationsFromMenu();
 	void ExportLayersFromMenu();
 	void StartInbetweeningFromMenu();
+	/** Pose > Auto Pose: keeps the selected controls, shows what was done. */
+	void AutoPoseFromMenu();
+	/** A gizmo drag ended in the viewport: with Auto Pose After Dragging on, Auto Pose runs on the next tick, keeping the selection. */
+	void OnGizmoDragEnded();
+	/** The Auto-pose layer of the active character, made (and turned on) when missing or off. Call in a transaction. */
+	UMovieSceneControlRigParameterSection* FindOrCreateAutoPoseLayer(bool bCreate);
 	/** A new additive layer section on top of Track, named Name; new keys go to it. Call in a transaction. */
 	UMovieSceneControlRigParameterSection* CreateLayerSection(class UMovieSceneControlRigParameterTrack& Track, const FString& Name);
 	/** The active character's rig track, or null. */

@@ -1141,6 +1141,7 @@ void FAnimBenchToolkit::Initialize(const EToolkitMode::Type Mode, const TSharedP
 			}
 		};
 		ViewportWidget->GetAnimBenchViewportClient()->GetPreviewMesh = [this]() { return GetPreviewMeshComponent(); };
+		ViewportWidget->GetAnimBenchViewportClient()->OnGizmoDragEnded = [this]() { OnGizmoDragEnded(); };
 	}
 
 	if (UTransBuffer* TransBuffer = GEditor ? Cast<UTransBuffer>(GEditor->Trans) : nullptr)
@@ -3896,6 +3897,24 @@ TSharedRef<SWidget> FAnimBenchToolkit::MakePoseMenu()
 		LOCTEXT("MirrorPoseTooltip", "Mirror the whole pose at the playhead (left onto right and right onto left) and key it. Left and right are matched by name, with the rules in Project Settings > Engine > Animation > Mirroring (_l and _r, Left and Right, and similar by default)."),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Refresh"),
 		FUIAction(FExecuteAction::CreateSPLambda(this, [this]() { MirrorPose(); })));
+	MenuBuilder.EndSection();
+
+	MenuBuilder.BeginSection("AutoPose", LOCTEXT("AutoPoseSection", "Auto Pose"));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("AutoPoseEntry", "Auto Pose"),
+		LOCTEXT("AutoPoseTooltip", "Places the rest of the body to suit the hands and feet: the hips, spine, clavicles, neck and head move so a hand reaches its IK control, the weight stays over the feet and the head follows the reach. Selected controls stay as they are. Keyed on the Auto-pose layer at the playhead, only for this pose: turn the layer off to compare, delete it to reject. A hand reaches only while its arm is on IK."),
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Adjust"),
+		FUIAction(FExecuteAction::CreateSP(this, &FAnimBenchToolkit::AutoPoseFromMenu)));
+	MenuBuilder.AddMenuEntry(
+		LOCTEXT("AutoPoseAfterDragEntry", "Auto Pose After Dragging"),
+		LOCTEXT("AutoPoseAfterDragTooltip", "Each time you finish dragging a hand or foot IK control in the viewport, Auto Pose places the rest of the body to suit it (the selected controls stay). Its own undo step: Ctrl+Z once takes the body back, twice the drag too. Dragging any other control does nothing more. Kept per user."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateSPLambda(this, [this]() { SetAutoPoseAfterDrag(!IsAutoPoseAfterDragOn()); }),
+			FCanExecuteAction(),
+			FIsActionChecked::CreateSP(this, &FAnimBenchToolkit::IsAutoPoseAfterDragOn)),
+		NAME_None,
+		EUserInterfaceActionType::ToggleButton);
 	MenuBuilder.EndSection();
 	return MenuBuilder.MakeWidget();
 }

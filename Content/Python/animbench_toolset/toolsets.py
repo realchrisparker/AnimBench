@@ -1095,7 +1095,8 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
     [forward, left, up] in centimetres from the character's origin on the floor, in the character's own directions (its facing in
     its mesh's pose, the same at every frame). Turns are degrees: bend (the top tips forward), lean (the top tips to the character's
     left) and twist (turns to the character's left). Start with get_character_frame, key the motion with key_poses (many frames
-    in one undo step), then check it with describe_pose. Read the AnimBench skill on animating from a description first: GetSkills in
+    in one undo step), then check it with describe_pose. auto_pose places the hips, spine and head around where a hand or foot is
+    (a reach, a pick-up). Read the AnimBench skill on animating from a description first: GetSkills in
     ToolsetRegistry.AgentSkillToolset with SkillPaths ["/AnimBench/Python/animbench_toolset/skills_PY.AnimBenchAnimateFromDescriptionSkill"]."""
 
     @toolset_registry.tool_call
@@ -1261,6 +1262,81 @@ class AnimBenchMotionTools(unreal.ToolsetDefinition):
             result["checks"] = {"planted_feet_sliding": slides, "feet_through_floor": through_floor,
                                 "fastest": {"body_part": fastest[1], "frames": fastest[2], "cm_per_second": round(fastest[0])}}
         return common.to_json(result)
+
+    @toolset_registry.tool_call
+    @staticmethod
+    def auto_pose(frame: int = -1, targets: str | None = None, keep: str | None = None, keep_balance: bool = True,
+                  head: str = "follow_reach", look_at: str | None = None, sequence: unreal.AnimBenchSequence | None = None,
+                  role: str | None = None) -> str:
+        """Places the rest of the body to suit the hands and feet at one frame (Pose > Auto Pose): the hips, spine, clavicles, neck and
+        head move so each hand reaches its target, the weight stays over the feet and the head follows the reach. Use it after you key
+        where a hand or foot goes (a reach, a pick-up, a step), instead of working out the hips and spine yourself. Keyed on the
+        Auto-pose layer, held at no change on the key poses before and after, so only this pose changes; one undo step. Without
+        targets a hand reaches its IK control, and only while its arm is on IK (on CR_Mannequin_Body set arm_r_fk_ik_switch to 1);
+        with a target the hand reaches it on IK or FK (an FK arm turns too). The feet stay where they are unless given a target.
+        The playhead moves to frame.
+
+        Args:
+            frame: The timeline frame (-1: the playhead).
+            targets: JSON object, body part to [forward, left, up] cm from the character's origin on the floor; parts are hand_l,
+                hand_r, foot_l and foot_r. Example: {"hand_r": [45, -25, 15]}. Leave out to use where the IK controls are.
+            keep: Controls that must not change, comma-separated ("spine_03_ctrl, head_ctrl").
+            keep_balance: Keep the centre of mass over the feet on the floor.
+            head: follow_reach (look at a far reach, else stay level), keep_level, look_at (at look_at) or free.
+            look_at: With head look_at: JSON [forward, left, up] cm.
+            sequence: The AnimBench Sequence. Leave out to use the one open in a tab.
+            role: Which character (empty: the first).
+
+        Returns:
+            JSON: frame, layer, keyed_controls, misses_cm (how far each placed part still is from its target: more than 1 means out
+            of reach), off_balance_cm (the centre of mass outside the feet; -1 with no foot on the floor) and message.
+        """
+        sequence = common.resolve(sequence)
+        body = Body(sequence, role or "")
+        settings = unreal.AnimBenchAutoPoseSettings()
+        parts = []
+        if targets:
+            try:
+                wanted = json.loads(targets)
+            except ValueError as error:
+                raise ValueError("targets is not valid JSON: %s" % error)
+            if not isinstance(wanted, dict):
+                raise ValueError('targets must be a JSON object, for example {"hand_r": [45, -25, 15]}.')
+            for part, where in wanted.items():
+                if part not in ("hand_l", "hand_r", "foot_l", "foot_r"):
+                    raise ValueError("%r is not a part auto_pose can place: use hand_l, hand_r, foot_l or foot_r." % part)
+                target = unreal.AnimBenchAutoPoseTarget()
+                target.part = unreal.Name(part)
+                target.location = body.from_body(where, "targets[%s]" % part)
+                parts.append(target)
+        settings.targets = parts
+        settings.keep_controls = [unreal.Name(n) for n in _names(keep)]
+        settings.keep_balance = bool(keep_balance)
+        heads = {"follow_reach": unreal.AnimBenchAutoPoseHead.FOLLOW_REACH, "keep_level": unreal.AnimBenchAutoPoseHead.KEEP_LEVEL,
+                 "look_at": unreal.AnimBenchAutoPoseHead.LOOK_AT, "free": unreal.AnimBenchAutoPoseHead.FREE}
+        if head not in heads:
+            raise ValueError("head must be one of %s, got %r." % (", ".join(heads), head))
+        settings.head = heads[head]
+        if head == "look_at":
+            if not look_at:
+                raise ValueError("head look_at needs look_at: [forward, left, up] cm.")
+            try:
+                point = json.loads(look_at) if isinstance(look_at, str) else look_at
+            except ValueError as error:
+                raise ValueError("look_at is not valid JSON: %s" % error)
+            settings.look_at = body.from_body(point, "look_at")
+        common.start()
+        result = LIBRARY.auto_pose(sequence, settings, int(frame), role or "")
+        if not result.done:
+            LIBRARY.take_last_warning()  # the same reason as result.message
+            raise RuntimeError("Auto Pose could not run: %s" % (result.message or "the Output Log says why"))
+        return common.to_json({
+            "frame": result.frame, "layer": "Auto-pose",
+            "keyed_controls": [str(n) for n in result.keyed_controls],
+            "misses_cm": {str(p): round(m, 1) for p, m in zip(result.parts, result.misses)},
+            "off_balance_cm": round(result.off_balance, 1),
+            "message": result.message,
+        })
 
 
 def _layers_json(sequence, role):

@@ -218,6 +218,99 @@ struct FAnimBenchVariationSettings
 	TArray<FName> Controls;
 };
 
+/** A hand or foot that Auto Pose must put somewhere (FAnimBenchAutoPoseSettings::Targets). */
+USTRUCT(BlueprintType)
+struct FAnimBenchAutoPoseTarget
+{
+	GENERATED_BODY()
+
+	/** hand_l, hand_r, foot_l or foot_r. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	FName Part;
+
+	/** Where it goes, in the mesh's space: centimetres from the character's origin, Z up (the same space as GetBoneTransforms). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	FVector Location = FVector::ZeroVector;
+};
+
+/** What Auto Pose does with the head. */
+UENUM(BlueprintType)
+enum class EAnimBenchAutoPoseHead : uint8
+{
+	/** Looks toward a hand that reaches far (more than most of the arm's length); otherwise keeps the face where it was looking. */
+	FollowReach,
+	/** Keeps the face looking where it was, level, while the body moves under it. */
+	KeepLevel,
+	/** Looks toward FAnimBenchAutoPoseSettings::LookAt. */
+	LookAt,
+	/** Leaves the neck and head controls alone. */
+	Free
+};
+
+/**
+ * Auto Pose (issue #32): the hands and feet are where they should be, and the rest of the body is placed to suit them. A hand or foot
+ * whose IK control is on (CR_Mannequin_Body's legs, an arm switched to IK) is to be where its control is; Targets add or override
+ * places. Feet on FK stay where they are.
+ */
+USTRUCT(BlueprintType)
+struct FAnimBenchAutoPoseSettings
+{
+	GENERATED_BODY()
+
+	/** Hands and feet to put somewhere else than where their IK control is (or, on FK, somewhere other than where they are). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	TArray<FAnimBenchAutoPoseTarget> Targets;
+
+	/** Controls Auto Pose must leave as they are (the toolbar's Auto Pose keeps the selected controls). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	TArray<FName> KeepControls;
+
+	/** Keep the body's weight over the feet that are on the ground (the hips move back when the body leans forward). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	bool bKeepBalance = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	EAnimBenchAutoPoseHead Head = EAnimBenchAutoPoseHead::FollowReach;
+
+	/** With Head = LookAt: the point to look at, in the mesh's space. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Auto Pose")
+	FVector LookAt = FVector::ZeroVector;
+};
+
+/** What Auto Pose did (AutoPose). */
+USTRUCT(BlueprintType)
+struct FAnimBenchAutoPoseResult
+{
+	GENERATED_BODY()
+
+	/** False when it could not run (Message says why). */
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	bool bDone = false;
+
+	/** The timeline frame it posed. */
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	int32 Frame = 0;
+
+	/** The controls it keyed (on the Auto-pose layer). Empty when nothing needed to change. */
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	TArray<FName> KeyedControls;
+
+	/** The hands and feet that had somewhere to be (hand_l, foot_r...), and how far each still is from it afterwards (cm), in the same order. */
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	TArray<FName> Parts;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	TArray<float> Misses;
+
+	/** How far the body's centre of mass is outside the feet on the ground afterwards (cm, seen from above); 0 when it is over them. -1 when no foot is on the ground. */
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	float OffBalance = -1.f;
+
+	/** What happened, in a sentence or two. */
+	UPROPERTY(BlueprintReadOnly, Category = "Auto Pose")
+	FString Message;
+};
+
 /** Editor scripting access to AnimBench (Python, Blueprint utilities). */
 UCLASS()
 class ANIMBENCHAUTHORING_API UAnimBenchEditorLibrary : public UBlueprintFunctionLibrary
@@ -609,6 +702,21 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
 	static int32 StartInbetweening(UAnimBenchSequence* Sequence, int32 StartFrame = -1, int32 EndFrame = -1, const FString& Name = TEXT(""), FName Role = NAME_None);
+
+	/**
+	 * Same as Pose > Auto Pose, at Frame (-1: the playhead; the playhead moves there): places the hips, spine, clavicles, neck and head so
+	 * the hands and feet are where they should be (see FAnimBenchAutoPoseSettings), with the body balanced over the feet. The change is
+	 * keyed on the Auto-pose layer (made when missing), held at no change on the key poses before and after, so only this pose changes.
+	 * One undoable step. Result.bDone is false when it could not run (Result.Message says why).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static FAnimBenchAutoPoseResult AutoPose(UAnimBenchSequence* Sequence, const FAnimBenchAutoPoseSettings& Settings, int32 Frame = -1, FName Role = NAME_None);
+
+	/** Pose > Auto Pose After Dragging (kept per user): after a hand or foot IK control is dragged in the viewport, Auto Pose runs. */
+	UFUNCTION(BlueprintCallable, Category = "AnimBench|Layers")
+	static void SetAutoPoseAfterDragging(bool bOn);
+	UFUNCTION(BlueprintPure, Category = "AnimBench|Layers")
+	static bool IsAutoPoseAfterDraggingOn();
 
 	/** The AnimBench Sequences open in an AnimBench tab. */
 	UFUNCTION(BlueprintCallable, Category = "AnimBench|Scripting")
